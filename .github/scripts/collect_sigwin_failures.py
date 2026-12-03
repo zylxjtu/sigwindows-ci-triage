@@ -1,0 +1,745 @@
+#!/usr/bin/env python3
+"""Collect SIG Windows TestGrid failure evidence for the triage agent.
+
+Runs as a deterministic gh-aw step before the agent starts, outside the agent
+firewall. Uses only the Python standard library and public endpoints: TestGrid,
+GCS, and the GitHub REST API.
+
+For each dashboard tab it selects the newest failed build within a lookback
+window, skips builds already triaged (per repo memory), and writes compact
+evidence files: failed JUnit cases, build-log excerpts, recurrence, and
+failures grouped by a normalized error signature across tabs.
+"""
+
+import argparse
+import concurrent.futures
+import datetime
+import hashlib
+import http.client
+import io
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+TESTGRID = "https://testgrid.k8s.io"
+GCS = "https://storage.googleapis.com"
+PROW = "https://prow.k8s.io/view/gs"
+GITHUB_API = "https://api.github.com"
+UPSTREAM_REPO = "kubernetes/kubernetes"
+USER_AGENT = "sigwindows-ci-triage-collector"
+
+# Status codes from GoogleCloudPlatform/testgrid pb/test_status/test_status.proto.
+NO_RESULT, PASS, RUNNING, FLAKY = 0, 1, 4, 13
+PASS_CODES = {1, 2, 3, 15}
+FAIL_CODES = {5, 9, 10, 11, 12, 14}
+PENDING_CODES = {NO_RESULT, RUNNING}
+
+MAX_JSON_BYTES = 8 << 20
+MAX_JUNIT_BYTES = 64 << 20
+LOG_TAIL_BYTES = 256 << 10
+MAX_FAILURE_TEXT = 20000
+MAX_EXCERPT = 2000
+SETUP_TEST_RE = re.compile(r"\b(Synchronized)?(Before|After)Suite\b")
+LOCATION_RE = re.compile(r"\bat: (\S+?\.go):\d+")
+# Prow Spyglass buildlog lens default (kubernetes-sigs/prow pkg/spyglass/lenses/buildlog/lens.go),
+# extended with Ginkgo [FAILED] markers and indented klog errors, which e2e logs nest.
+ERROR_LINE_RE = re.compile(
+    r"timed out|ERROR:|(FAIL|Failure \[)\b|panic\b|^E\d{4} \d\d:\d\d:\d\d\.\d\d\d]"
+    r"|\[FAILED\]|^\s+E\d{4} \d\d:\d\d:\d\d|\"level\":\"(error|fatal)\""
+)
+LOCAL_SIGNATURE_RE = re.compile(r"sigwin-sig:([0-9a-f]{12})")
+JOB_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]+$")
+DEFAULT_LOGS_PREFIX = "kubernetes-ci-logs/logs"
+PROW_TIMEOUT_RE = re.compile(r'"msg":"(Process did not finish before [^"]+)"')
+
+# Adapted from kubernetes/test-infra triage/summarize/text.go: mask values that
+# vary between runs so the same failure yields the same signature.
+NORMALIZERS = [
+    (re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?"), "TIME"),
+    (re.compile(r"\b\d{1,2}/\d{1,2}/\d{2,4} \d{2}:\d{2}:\d{2}(?:\.\d+)?"), "TIME"),
+    (re.compile(r"\b\d{2}:\d{2}:\d{2}(?:\.\d+)?"), "TIME"),
+    (re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I), "UUID"),
+    (re.compile(r"\b0x[0-9a-f]+\b", re.I), "HEX"),
+    (re.compile(r"\b[0-9a-f]{16,}\b", re.I), "HEX"),
+    (re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b"), "IP"),
+    (re.compile(r"(?<=[a-z0-9])-(?=[a-z]{0,4}\d)[a-z0-9]{5}\b"), "-RAND"),
+    (re.compile(r"\b\d+(?:\.\d+)?(?:ns|us|µs|ms|s|m|h)\b"), "DUR"),
+    (re.compile(r"\d+"), "N"),
+    (re.compile(r"\s+"), " "),
+]
+
+
+class FetchError(Exception):
+    """A failed fetch. Transient failures (network, 5xx) are retried next run;
+    permanent ones (4xx, oversized, invalid JSON) are recorded as missing evidence."""
+
+    def __init__(self, msg, transient, status=None):
+        super().__init__(msg)
+        self.transient = transient
+        self.status = status
+
+
+def fetch(url, *, headers=None, max_bytes=MAX_JSON_BYTES, timeout=60, retries=3):
+    hdrs = {"User-Agent": USER_AGENT}
+    hdrs.update(headers or {})
+    last = None
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, headers=hdrs)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = resp.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise FetchError(f"{url}: larger than {max_bytes} bytes", transient=False)
+            return data
+        except urllib.error.HTTPError as e:
+            if e.code < 500:
+                raise FetchError(f"{url}: HTTP {e.code}", transient=False, status=e.code) from e
+            last = e
+        except (OSError, http.client.HTTPException) as e:
+            last = e
+        time.sleep(2**attempt)
+    raise FetchError(f"{url}: {last}", transient=True)
+
+
+def fetch_json(url, **kwargs):
+    try:
+        return json.loads(fetch(url, **kwargs))
+    except json.JSONDecodeError as e:
+        raise FetchError(f"{url}: invalid JSON: {e}", transient=False) from e
+
+
+def record_failure(info, what, exc):
+    key = "errors" if getattr(exc, "transient", False) else "missing"
+    info[key].append(f"{what}: {exc}")
+
+
+def is_newer(build, last_triaged):
+    try:
+        return last_triaged is None or int(build) > int(last_triaged)
+    except (TypeError, ValueError):
+        return True
+
+
+def load_state(path):
+    """Read the tab -> build ID map written by the agent, tolerating bad content.
+
+    A malformed file must not fail the collector: the agent is the only writer,
+    and it never runs when this step fails.
+    """
+    p = Path(path)
+    if not p.is_file():
+        return {}, []
+    try:
+        raw = json.loads(p.read_text())
+    except (OSError, ValueError) as e:
+        return {}, [f"state file unreadable, starting fresh: {e}"]
+    if not isinstance(raw, dict):
+        return {}, ["state file is not a JSON object, starting fresh"]
+    state = {k: str(v) for k, v in raw.items() if str(v).isdigit()}
+    dropped = sorted(set(raw) - set(state))
+    return state, [f"ignored invalid state entries: {dropped}"] if dropped else []
+
+
+def load_priorities(path, dashboard_tabs):
+    """Return the set of priority-1 tabs. All other tabs are priority 2."""
+    p = Path(path)
+    if not p.is_file():
+        return set(), [f"priority file {path} not found; all tabs are priority 2"]
+    try:
+        tabs = json.loads(p.read_text()).get("priority_1_tabs", [])
+    except (OSError, ValueError, AttributeError) as e:
+        return set(), [f"priority file unreadable; all tabs are priority 2: {e}"]
+    unknown = sorted(set(tabs) - set(dashboard_tabs))
+    return set(tabs), [f"priority tabs not on the dashboard (renamed?): {unknown}"] if unknown else []
+
+
+def advance_state(previous, results):
+    """Advance only builds collected without transient errors, so those are retried."""
+    state = dict(previous)
+    for t in results:
+        sel = t.get("selected") or {}
+        if sel.get("new") and not t["errors"]:
+            state[t["tab"]] = sel["build"]
+    return state
+
+
+def find_recurrence(recurrence, classname, name):
+    # TestGrid rows are named "{classname}.{name}"; bare unit-test names such as
+    # "state" repeat across packages, so a suffix match must be unambiguous.
+    exact = recurrence.get(f"{classname}.{name}")
+    if exact is not None or not name:
+        return exact
+    matches = [v for k, v in recurrence.items() if k.endswith(name)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def github_json(path):
+    headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return fetch_json(f"{GITHUB_API}{path}", headers=headers)
+
+
+def expand_rle(statuses):
+    out = []
+    for run in statuses or []:
+        out.extend([run.get("value", NO_RESULT)] * run.get("count", 0))
+    return out
+
+
+def overall_statuses(rows, ncols):
+    row = next((r for r in rows if r.get("name", "").endswith(".Overall")), None)
+    if row:
+        return expand_rle(row.get("statuses"))
+    # Without an Overall row, a build failed if any test failed in it.
+    cols = [PASS] * ncols
+    for r in rows:
+        for i, code in enumerate(expand_rle(r.get("statuses"))[:ncols]):
+            if code in FAIL_CODES:
+                cols[i] = code
+    return cols
+
+
+def resolve_gcs_prefix(table, summary_entry):
+    """Map a tab to its GCS job path ("bucket/.../job") and the source used.
+
+    Lookup order ported from zylxjtu/k8s_test_analyzer
+    TestGridClient.get_prowjob_name, validated there over long runs: the table's
+    `query`, then a "{job}.Overall" row in the table, then in the summary (which
+    lists only failing tabs). Its regex fallback is omitted because it maps
+    windows-unit-master and windows-e2e-node-master to paths that don't exist.
+    """
+    query = (table.get("query") or "").strip().strip("/")
+    if "/" in query and JOB_NAME_RE.match(query.rsplit("/", 1)[-1]):
+        return query, "query"
+    candidates = [
+        ("table_overall", [r.get("name", "") for r in table.get("tests") or []]),
+        ("summary_overall", [t.get("test_name", "") for t in summary_entry.get("tests") or []]),
+    ]
+    for source, names in candidates:
+        for name in names:
+            job = name[: -len(".Overall")] if name.endswith(".Overall") else ""
+            if JOB_NAME_RE.match(job):
+                return f"{DEFAULT_LOGS_PREFIX}/{job}", source
+    return None, None
+
+
+def test_components(name, classname=""):
+    """SIG and feature tags, as in k8s_test_analyzer JUnitParser.extract_test_name_components.
+
+    Unit-test JUnit puts the SIG in the classname, e2e JUnit in the test name.
+    """
+    text = f"{classname} {name}"
+    sig = re.search(r"\[sig-([^\]]+)\]", text)
+    feature = re.search(r"\[Feature:([^\]]+)\]", text)
+    return (sig.group(1) if sig else None), (feature.group(1) if feature else None)
+
+
+def status_char(code):
+    if code in PASS_CODES:
+        return "P"
+    if code in FAIL_CODES:
+        return "F"
+    if code == FLAKY:
+        return "K"
+    if code == RUNNING:
+        return "R"
+    return "-"
+
+
+def select_build(overall, builds, last_triaged, lookback, pending=()):
+    """Pick the newest completed failed build. Columns are newest first.
+
+    Running builds, and column indexes in `pending` (no finished.json yet), are
+    skipped. Returns a dict, or None when no failed build is in the lookback
+    window. "latest_failed" means it is the newest completed build;
+    "earlier_failed" means a newer build already passed (typically a flake).
+    """
+    latest_completed = None
+    for i, code in enumerate(overall[: min(lookback, len(builds))]):
+        if code in PENDING_CODES or i in pending:
+            continue
+        if latest_completed is None:
+            latest_completed = i
+        if code in FAIL_CODES:
+            build = builds[i]
+            return {
+                "index": i,
+                "build": build,
+                "kind": "latest_failed" if i == latest_completed else "earlier_failed",
+                "new": is_newer(build, last_triaged),
+            }
+    return None
+
+
+def normalize(text):
+    for pattern, repl in NORMALIZERS:
+        text = pattern.sub(repl, text)
+    return text.strip()
+
+
+def signature(text, location=""):
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    lines = [l for l in lines if not l.startswith("There were additional failures")][:4]
+    key = normalize("\n".join(lines)) + "|" + location
+    return hashlib.sha1(key.encode()).hexdigest()[:12]
+
+
+def excerpt(text):
+    lines = text.splitlines()
+    keep = lines[:12] + [l for l in lines[12:] if re.match(r"\s*(In \[.+\] at: |message: |reason: )", l)]
+    out = "\n".join(keep)
+    return out if len(out) <= MAX_EXCERPT else out[:MAX_EXCERPT] + "\n...[truncated]"
+
+
+def short_test_name(name):
+    name = re.sub(r"^.*?suite\.", "", name)
+    name = re.sub(r"\[[^\]]*\]", " ", name)
+    return re.sub(r"\s+", " ", name).strip().lower()
+
+
+def safe_name(tab):
+    return re.sub(r"[^A-Za-z0-9._-]", "_", tab)
+
+
+def parse_junit(data):
+    # Cleanup from k8s_test_analyzer JUnitParser._sanitize_xml.
+    data = re.sub(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]", b"", data)
+    data = data.replace(b"]]>]]>", b"]]]]><![CDATA[>")
+    cases = failed = skipped = 0
+    failures = []
+    for _, el in ET.iterparse(io.BytesIO(data)):
+        if el.tag != "testcase":
+            continue
+        cases += 1
+        if el.find("skipped") is not None:
+            skipped += 1
+        bad = el.find("failure")
+        if bad is None:
+            bad = el.find("error")
+        if bad is not None:
+            failed += 1
+            text = (bad.text or bad.get("message") or "").strip()
+            failures.append({
+                "name": el.get("name", ""),
+                "classname": el.get("classname", ""),
+                "text": text[:MAX_FAILURE_TEXT],
+            })
+        el.clear()
+    return cases, failed, skipped, failures
+
+
+def build_log_excerpt(text):
+    lines = text.splitlines()[1:]  # the first line is partial after a ranged read
+    parts = []
+    for i, line in enumerate(lines):
+        if re.match(r"Summarizing \d+ Failures?:", line):
+            parts.append("## Ginkgo summary\n" + "\n".join(lines[i:i + 40]))
+            break
+    results = [
+        l for l in lines
+        if re.match(r"(Ran \d+ of \d+ Specs|(FAIL|SUCCESS)! -- |Test Suite (Failed|Passed))", l)
+        or PROW_TIMEOUT_RE.search(l)
+    ]
+    if results:
+        parts.append("## Result lines\n" + "\n".join(results))
+    windows, last_end, size = [], -1, 0
+    for i, line in enumerate(lines):
+        if i <= last_end or not ERROR_LINE_RE.search(line):
+            continue
+        start, end = max(0, i - 3, last_end + 1), min(len(lines), i + 4)
+        chunk = "\n".join(lines[start:end])
+        if len(windows) >= 12 or size + len(chunk) > 8000:
+            break
+        windows.append(f"[line {start + 1}]\n{chunk}")
+        size += len(chunk)
+        last_end = end - 1
+    if windows:
+        parts.append("## Error windows (Spyglass buildlog regex)\n" + "\n...\n".join(windows))
+    parts.append("## Tail\n" + "\n".join(lines[-60:]))
+    last_error = next((l for l in reversed(lines) if ERROR_LINE_RE.search(l)), "")
+    timeout = next((m.group(1) for m in map(PROW_TIMEOUT_RE.search, lines) if m), "")
+    return "\n\n".join(parts), last_error, timeout
+
+
+def collect_tab(tab, summary, args, last_triaged, out_dir):
+    info = {
+        "tab": tab,
+        "status": summary.get("overall_status"),
+        "testgrid_url": f"{TESTGRID}/{args.dashboard}#{urllib.parse.quote(tab)}",
+        "latest_green": summary.get("latest_green"),
+        "errors": [],
+        "missing": [],
+    }
+    try:
+        table = fetch_json(
+            f"{TESTGRID}/{args.dashboard}/table?tab={urllib.parse.quote(tab)}"
+            f"&exclude-non-failed-tests=&dashboard={args.dashboard}"
+        )
+    except FetchError as e:
+        record_failure(info, "TestGrid table", e)
+        return info
+
+    builds = table.get("changelists", [])
+    timestamps = table.get("timestamps", [])
+    rows = table.get("tests", [])
+    query, source = resolve_gcs_prefix(table, summary)
+    if not query:
+        info["errors"].append("TestGrid table: could not resolve the job's GCS path")
+        return info
+    bucket, _, prefix = query.partition("/")
+    info.update(job=prefix.rsplit("/", 1)[-1], gcs_prefix=query, job_source=source)
+
+    overall = overall_statuses(rows, len(builds))
+    pending, finished = set(), None
+    while True:
+        sel = select_build(overall, builds, last_triaged, args.lookback, pending)
+        if not sel or not sel["new"]:
+            break
+        try:
+            finished = fetch_json(f"{GCS}/{bucket}/{prefix}/{sel['build']}/finished.json")
+            break
+        except FetchError as e:
+            # GCS, not TestGrid, decides completion (as k8s_test_analyzer's
+            # GCSClient.is_build_finished does): without finished.json the build
+            # is still running, so fall back to the next older failed build.
+            if e.status == 404:
+                pending.add(sel["index"])
+                continue
+            record_failure(info, "finished.json", e)
+            break
+    info["recent"] = "".join(
+        "R" if i in pending else status_char(c) for i, c in enumerate(overall[: args.lookback])
+    )
+    if pending:
+        info["running_builds"] = [builds[i] for i in sorted(pending)]
+    info["selected"] = sel
+    if not sel or not sel["new"]:
+        return info
+
+    build = sel["build"]
+    base = f"{prefix}/{build}"
+    obj_url = f"{GCS}/{bucket}/{base}"
+    if sel["index"] < len(timestamps):
+        sel["started_at"] = datetime.datetime.fromtimestamp(
+            timestamps[sel["index"]] / 1000, datetime.timezone.utc
+        ).isoformat()
+    info["prow_url"] = f"{PROW}/{query}/{build}"
+    info["gcs_url"] = f"https://gcsweb.k8s.io/gcs/{query}/{build}/"
+
+    if finished is not None:
+        meta = finished.get("metadata") or {}
+        info["finished"] = {
+            "result": finished.get("result"),
+            "passed": finished.get("passed"),
+            "timestamp": finished.get("timestamp"),
+            "revision": meta.get("revision") or finished.get("revision"),
+            "metadata": {k: v for k, v in meta.items() if isinstance(v, str) and len(v) <= 200},
+        }
+
+    list_url = f"{GCS}/storage/v1/b/{bucket}/o"
+    try:
+        listing = fetch_json(
+            f"{list_url}?prefix={urllib.parse.quote(base + '/artifacts/')}&delimiter=/&fields=prefixes"
+        )
+        info["artifact_dirs"] = [p[len(base) + 1:] for p in listing.get("prefixes", [])]
+    except FetchError as e:
+        record_failure(info, "artifact listing", e)
+
+    junit = {"files": [], "cases": 0, "failed": 0, "skipped": 0}
+    failures = []
+    try:
+        listing = fetch_json(
+            f"{list_url}?prefix={urllib.parse.quote(base + '/')}"
+            f"&matchGlob={urllib.parse.quote('**/junit*.xml')}&fields=items(name,size)"
+        )
+        for item in listing.get("items", []):
+            rel = item["name"][len(base) + 1:]
+            junit["files"].append({"path": rel, "size": int(item.get("size", 0))})
+            try:
+                c, f, s, fl = parse_junit(fetch(f"{obj_url}/{rel}", max_bytes=MAX_JUNIT_BYTES, timeout=120))
+                junit["cases"] += c
+                junit["failed"] += f
+                junit["skipped"] += s
+                failures.extend(fl)
+            except (FetchError, ET.ParseError) as e:
+                record_failure(info, f"JUnit {rel}", e)
+    except FetchError as e:
+        record_failure(info, "JUnit listing", e)
+    info["junit"] = junit
+
+    recurrence = {}
+    for row in rows:
+        statuses = [c for c in expand_rle(row.get("statuses"))[: args.lookback] if c not in PENDING_CODES]
+        recurrence[row.get("name", "")] = f"{sum(1 for c in statuses if c in FAIL_CODES)}/{len(statuses)}"
+
+    fname = safe_name(tab)
+    full = []
+    info["failures"] = []
+    for f in failures[: args.max_failures]:
+        loc = LOCATION_RE.search(f["text"])
+        location = loc.group(1) if loc else ""
+        sig_owner, feature = test_components(f["name"], f["classname"])
+        info["failures"].append({
+            "name": f["name"],
+            "classname": f["classname"],
+            "sig": sig_owner,
+            "feature": feature,
+            "signature": signature(f["text"], location),
+            "location": location,
+            "recurrence": find_recurrence(recurrence, f["classname"], f["name"]),
+            "setup": bool(SETUP_TEST_RE.search(f["name"])),
+            "excerpt": excerpt(f["text"]),
+        })
+        full.append(f"===== {f['name']}\n{f['text']}\n")
+    if len(failures) > args.max_failures:
+        info["truncated_failures"] = len(failures) - args.max_failures
+    if full:
+        (out_dir / "tabs" / f"{fname}.failures.txt").write_text("\n".join(full))
+        info["failures_file"] = f"tabs/{fname}.failures.txt"
+
+    last_error = timeout = ""
+    try:
+        log = fetch(
+            f"{obj_url}/build-log.txt",
+            headers={"Range": f"bytes=-{LOG_TAIL_BYTES}"},
+            max_bytes=LOG_TAIL_BYTES,
+        ).decode("utf-8", "replace")
+        text, last_error, timeout = build_log_excerpt(log)
+        (out_dir / "tabs" / f"{fname}.build-log.txt").write_text(text)
+        info["build_log_file"] = f"tabs/{fname}.build-log.txt"
+    except FetchError as e:
+        record_failure(info, "build-log.txt", e)
+    if timeout:
+        info["job_timeout"] = timeout
+
+    if info["failures"] and all(f["setup"] for f in info["failures"]):
+        info["outcome"] = "setup_failure"
+    elif info["failures"]:
+        info["outcome"] = "test_failures"
+    elif timeout:
+        info["outcome"] = "job_timeout"
+    elif not junit["files"]:
+        info["outcome"] = "no_junit"
+    else:
+        info["outcome"] = "infra_failure"
+    if info["outcome"] in ("job_timeout", "no_junit", "infra_failure"):
+        # Scoped to the job: one log line is too weak to group infra failures
+        # across jobs, so the agent decides that from the excerpts.
+        result = (info.get("finished") or {}).get("result", "")
+        info["last_error_line"] = last_error.strip()[:300]
+        info["infra_signature"] = signature(f"{result}\n{timeout or last_error}", f"infra:{info['job']}")
+    return info
+
+
+def collect_tab_safe(tab, summary, args, last_triaged, out_dir):
+    try:
+        return collect_tab(tab, summary, args, last_triaged, out_dir)
+    except Exception as e:  # one tab's unexpected failure must not lose the whole run
+        return {"tab": tab, "status": summary.get("overall_status"), "errors": [f"collector error: {e!r}"],
+                "missing": []}
+
+
+def fetch_issues(repo, labels):
+    issues = github_json(
+        f"/repos/{repo}/issues?state=open&per_page=100&labels={urllib.parse.quote(labels)}"
+    )
+    return [i for i in issues if "pull_request" not in i]
+
+
+def collect_local_issues(repo):
+    out = []
+    for issue in fetch_issues(repo, "sigwin-ci"):
+        texts = [issue.get("body") or ""]
+        if issue.get("comments"):
+            comments = github_json(f"/repos/{repo}/issues/{issue['number']}/comments?per_page=100")
+            texts += [c.get("body") or "" for c in comments]
+        out.append({
+            "number": issue["number"],
+            "title": issue["title"],
+            "url": issue["html_url"],
+            "labels": [l["name"] for l in issue.get("labels", [])],
+            "signatures": sorted({s for t in texts for s in LOCAL_SIGNATURE_RE.findall(t)}),
+        })
+    return out
+
+
+def collect_upstream_issues():
+    seen = {}
+    for kind in ("kind/failing-test", "kind/flake"):
+        for issue in fetch_issues(UPSTREAM_REPO, f"sig/windows,{kind}"):
+            seen[issue["number"]] = {
+                "number": issue["number"],
+                "title": issue["title"],
+                "url": issue["html_url"],
+                "labels": [l["name"] for l in issue.get("labels", [])],
+                "author_association": issue.get("author_association"),
+                "updated_at": issue.get("updated_at"),
+                "body_excerpt": (issue.get("body") or "")[:1500],
+            }
+    return sorted(seen.values(), key=lambda i: i["number"], reverse=True)
+
+
+def build_clusters(tabs, local_issues, upstream):
+    by_sig = {}
+    priority = {t["tab"]: t.get("priority", 2) for t in tabs}
+    for t in tabs:
+        sel = t.get("selected") or {}
+        if not sel.get("new"):
+            continue
+        entries = [
+            (f["signature"], f["name"], f["excerpt"], "setup" if f["setup"] else "test", f.get("sig"))
+            for f in t.get("failures", [])
+        ]
+        if t.get("infra_signature"):
+            entries.append((
+                t["infra_signature"], f"{t.get('job')}.Overall",
+                t.get("job_timeout") or t.get("last_error_line") or "", t["outcome"], None,
+            ))
+        for sig, name, ex, kind, owner in entries:
+            c = by_sig.setdefault(sig, {
+                "signature": sig,
+                "priority": 2,
+                "kind": kind,
+                "tabs": [],
+                "tests": [],
+                "sigs": [],
+                "example_excerpt": ex,
+                "latest_failed": False,
+            })
+            if t["tab"] not in c["tabs"]:
+                c["tabs"].append(t["tab"])
+            if name not in c["tests"]:
+                c["tests"].append(name)
+            if owner and owner not in c["sigs"]:
+                c["sigs"].append(owner)
+            c["latest_failed"] |= sel.get("kind") == "latest_failed"
+            c["priority"] = min(c["priority"], priority[t["tab"]])
+
+    sig_to_local = {}
+    for issue in local_issues:
+        for s in issue["signatures"]:
+            sig_to_local.setdefault(s, []).append(issue["number"])
+    upstream_text = {i["number"]: (i["title"] + "\n" + i["body_excerpt"]).lower() for i in upstream}
+    for c in by_sig.values():
+        c["local_issues"] = sig_to_local.get(c["signature"], [])
+        keys = [k[:60] for k in (short_test_name(n) for n in c["tests"]) if len(k) >= 25]
+        c["upstream_candidates"] = [n for n, text in upstream_text.items() if any(k in text for k in keys)]
+    return sorted(
+        by_sig.values(),
+        key=lambda c: (c["priority"], not c["latest_failed"], -len(c["tabs"]), c["signature"]),
+    )
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--dashboard", default="sig-windows-signal")
+    p.add_argument("--out", default="/tmp/gh-aw/agent/sigwin")
+    p.add_argument("--state", default="/tmp/gh-aw/repo-memory/default/last_triaged.json",
+                   help="JSON map of tab to last triaged build ID; a missing file means nothing is triaged yet")
+    p.add_argument("--priorities", default=str(Path(__file__).resolve().parent.parent / "sigwin-priorities.json"),
+                   help="JSON file listing priority-1 tabs")
+    p.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "zylxjtu/sigwindows-ci-triage"))
+    p.add_argument("--tabs", help="comma-separated subset of tabs")
+    p.add_argument("--lookback", type=int, default=10, help="recent builds to consider per tab")
+    p.add_argument("--max-failures", type=int, default=30, help="failed cases kept per build")
+    p.add_argument("--workers", type=int, default=6)
+    args = p.parse_args()
+
+    out_dir = Path(args.out)
+    (out_dir / "tabs").mkdir(parents=True, exist_ok=True)
+    previous, errors = load_state(args.state)
+
+    summary = fetch_json(f"{TESTGRID}/{args.dashboard}/summary")
+    priority_1, notes = load_priorities(args.priorities, summary)
+    errors += notes
+    tabs = sorted(summary, key=lambda t: (t not in priority_1, t))
+    if args.tabs:
+        wanted = set(args.tabs.split(","))
+        tabs = [t for t in tabs if t in wanted]
+
+    with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
+        results = list(pool.map(lambda t: collect_tab_safe(t, summary[t], args, previous.get(t), out_dir), tabs))
+    for t in results:
+        t["priority"] = 1 if t["tab"] in priority_1 else 2
+
+    try:
+        local_issues = collect_local_issues(args.repo)
+    except FetchError as e:
+        local_issues = []
+        errors.append(f"local issues: {e}")
+    try:
+        upstream = collect_upstream_issues()
+    except FetchError as e:
+        upstream = []
+        errors.append(f"upstream issues: {e}")
+
+    next_state = advance_state(previous, results)
+    for t in results:
+        (out_dir / "tabs" / f"{safe_name(t['tab'])}.json").write_text(json.dumps(t, indent=2))
+
+    manifest = {
+        "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "dashboard": args.dashboard,
+        "lookback": args.lookback,
+        "new": [t["tab"] for t in results if (t.get("selected") or {}).get("new")],
+        "tabs": [
+            {
+                "tab": t["tab"],
+                "priority": t["priority"],
+                "status": t.get("status"),
+                "recent": t.get("recent"),
+                "selected_build": (t.get("selected") or {}).get("build"),
+                "kind": (t.get("selected") or {}).get("kind"),
+                "new": bool((t.get("selected") or {}).get("new")),
+                "outcome": t.get("outcome"),
+                "failed_tests": len(t.get("failures", [])),
+                "prow_url": t.get("prow_url"),
+                "file": f"tabs/{safe_name(t['tab'])}.json",
+                "truncated_failures": t.get("truncated_failures", 0),
+                "errors": t["errors"],
+                "missing": t["missing"],
+            }
+            for t in results
+        ],
+        "clusters": build_clusters(results, local_issues, upstream),
+        "previous_state": previous,
+        "next_state": next_state,
+        "errors": errors,
+    }
+    (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    (out_dir / "next_state.json").write_text(json.dumps(next_state, indent=2, sort_keys=True))
+    (out_dir / "local_issues.json").write_text(json.dumps(local_issues, indent=2))
+    (out_dir / "upstream_issues.json").write_text(json.dumps(upstream, indent=2))
+
+    report = [
+        f"### SIG Windows collector: {len(manifest['new'])} tab(s) with new failures, "
+        f"{len(manifest['clusters'])} signature cluster(s)",
+        "",
+        "| P | Tab | Status | Recent (newest first) | Selected build | New | Outcome | Failed | Errors | Missing |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for t in manifest["tabs"]:
+        report.append(
+            f"| {t['priority']} | {t['tab']} | {t['status']} | `{t['recent'] or ''}` | {t['selected_build'] or ''} | "
+            f"{'yes' if t['new'] else ''} | {t['outcome'] or ''} | {t['failed_tests']} | "
+            f"{len(t['errors'])} | {len(t['missing'])} |"
+        )
+    print("\n".join(report))
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+            fh.write("\n".join(report) + "\n")
+    if tabs and all("recent" not in t for t in results):
+        sys.exit("TestGrid tables could not be fetched for any tab")
+
+
+if __name__ == "__main__":
+    main()

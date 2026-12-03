@@ -16,13 +16,75 @@ sample.
 
 | Step | Trigger | What happens |
 |---|---|---|
-| Triage ([`sigwin-ci-triage.md`](.github/workflows/sigwin-ci-triage.md)) | Daily around 14:00 UTC, or manual | Copilot reads TestGrid, Prow, and GCS artifacts plus Kubernetes source. It opens one `sigwin-ci` issue per new root cause, or comments on an existing issue. It labels each issue `fix-candidate`, `infra-flake`, or `needs-human`. |
+| Triage ([`sigwin-ci-triage.md`](.github/workflows/sigwin-ci-triage.md)) | Daily around 14:00 UTC, or manual | A deterministic collector step gathers evidence for each tab's newest failed build (see [Evidence collector](#evidence-collector)). Copilot starts from that evidence, digs deeper into Prow/GCS artifacts and Kubernetes source when needed, and opens one `sigwin-ci` issue per new root cause or comments on an existing one. It labels each issue `fix-candidate`, `infra-flake`, or `needs-human`. |
 | Approve | You | Add the `ready-for-fix` label to an issue whose diagnosis you agree with. |
 | Fix ([`sigwin-ci-fix.md`](.github/workflows/sigwin-ci-fix.md)) | `ready-for-fix` label | Assigns the issue to the Copilot coding agent. The agent opens a draft PR in the fork of the owning repository: `zylxjtu/kubernetes`, `windows-testing`, `test-infra`, or `cluster-api-provider-azure`. |
 | Submit | You | Review the draft PR, rebase the fix onto upstream, and open the upstream PR. Windows Prow presubmits verify it. |
 
 Investigation guidance shared by the workflows lives in
 [`.github/runbooks/sigwin-ci.md`](.github/runbooks/sigwin-ci.md).
+
+## Evidence collector
+
+[`.github/scripts/collect_sigwin_failures.py`](.github/scripts/collect_sigwin_failures.py) runs before
+the agent, outside its firewall, using only the Python standard library. It takes about 10 seconds for
+the whole dashboard. For each tab it:
+
+1. Resolves the tab's GCS job path and selects the newest failed build in the last 10 builds from
+   TestGrid, skipping it if repo memory (`last_triaged.json`) shows it was already triaged. Running
+   builds are skipped. A build counts as finished only once its `finished.json` exists in GCS; a
+   failed column without one is treated as running (`running_builds`), the next older failed build
+   is used instead, and the running build is picked up on a later run.
+2. Reads the build result and tested revision, and lists artifact directories.
+3. Finds JUnit files with a server-side GCS glob and extracts failed cases with their source location,
+   owning SIG and feature, a short excerpt, the full text, and how often each test failed recently.
+4. Reads the last 256 KB of `build-log.txt` for the Ginkgo summary, error windows, and Prow job
+   timeouts.
+5. Classifies the build as `test_failures`, `setup_failure`, `job_timeout`, `no_junit`, or
+   `infra_failure`.
+
+It then groups failures across tabs by a normalized error signature, matches signatures to open
+`sigwin-ci` issues (via `sigwin-sig:` tokens in issue bodies and comments), and lists open
+`kubernetes/kubernetes` `sig/windows` failing-test and flake issues. Results go to
+`/tmp/gh-aw/agent/sigwin/`, with a summary table in the run's step summary.
+
+Collector state only advances for builds collected without transient errors (network or server
+failures), so those are retried next run. Permanent gaps such as missing files or more failed cases
+than the cap are recorded under `missing` and `truncated_failures`, and don't block state. A malformed
+`last_triaged.json` is ignored rather than failing the run. The agent then records only the tabs it
+actually reported, so unreported failures are picked up again next run.
+
+Several pieces come from [k8s_test_analyzer](https://github.com/zylxjtu/k8s_test_analyzer):
+
+- **Job path lookup:** the order from its `TestGridClient.get_prowjob_name`: the table's `query`, then
+  a `{job}.Overall` row in the table, then in the summary. Each tab file records the source used in
+  `job_source`. Both lookups agree on all 17 current tabs. The analyzer's regex fallback is left out
+  because it maps `windows-unit-master` and `windows-e2e-node-master` to paths that don't exist.
+- **SIG and feature tags:** from its JUnit test-name parsing.
+- **XML cleanup:** its JUnit sanitizing.
+- **Runbook guidance:** the failure, regression, and flake patterns in its debugging guides.
+
+Run it locally:
+
+```bash
+python3 .github/scripts/collect_sigwin_failures.py --out /tmp/sigwin --state /dev/null
+python3 -m unittest discover -s tests
+```
+
+### Priorities
+
+[`.github/sigwin-priorities.json`](.github/sigwin-priorities.json) lists the priority-1 tabs. Today
+these are the master-branch jobs: `capz-windows-master`, `capz-windows-master-2025`,
+`capz-windows-master-hyperv`, `capz-windows-master-serial-slow`, `windows-e2e-node-master`, and
+`windows-unit-master`. Every other tab is priority 2.
+
+- The collector tags each tab and failure group with its priority. A group spanning both priorities
+  is priority 1. Priority-1 groups come first in the manifest and the run summary.
+- The agent handles all priority-1 root causes before any priority-2 ones. Priority 2 only gets the
+  issue slots left over in that run (5 per run). Priority-2 failures it doesn't reach are picked up
+  in later runs.
+- Edit the file and commit; no recompile is needed. A listed tab that is not on the dashboard,
+  for example after a rename, is reported in the manifest's `errors`.
 
 ## Setup
 
@@ -66,7 +128,8 @@ gh aw audit <run-id>            # Detailed report for one run
 ### Changing a workflow
 
 Edit the `.md` file, run `gh aw compile`, and commit the `.md` and the regenerated `.lock.yml`
-together. Never edit `.lock.yml` files by hand.
+together. Never edit `.lock.yml` files by hand. Changes to the collector script or runbook take
+effect without recompiling.
 
 ## Labels
 

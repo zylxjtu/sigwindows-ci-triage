@@ -27,10 +27,11 @@ tools:
 imports:
   - ../runbooks/sigwin-ci.md
 steps:
-  - name: Snapshot TestGrid summary
-    run: |
-      mkdir -p /tmp/gh-aw/agent
-      curl -fsS https://testgrid.k8s.io/sig-windows-signal/summary -o /tmp/gh-aw/agent/summary.json
+  - name: Collect SIG Windows failure evidence
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    run: python3 .github/scripts/collect_sigwin_failures.py
 safe-outputs:
   staged: true  # Preview only. Remove to let the workflow write to GitHub.
   create-issue:
@@ -49,21 +50,51 @@ safe-outputs:
 
 # SIG Windows CI triage
 
-Use the runbook above. The TestGrid snapshot is in `/tmp/gh-aw/agent/summary.json`.
+A setup step has already collected the evidence into `/tmp/gh-aw/agent/sigwin/`. Start there. Use the
+runbook URLs only when you need more than the collected excerpts.
 
-1. Read repo memory `last_triaged.json` (tab → build ID). Select failing or flaky tabs whose latest
-   failing build is newer than the stored one. If none, call `noop` and stop.
-2. For each selected failure, search for an existing report of the same root cause:
-   open `sigwin-ci` issues in this repository, and open issues in `kubernetes/kubernetes` labeled
-   `sig/windows` with `kind/failing-test` or `kind/flake`. Also check `linked_bugs` in the summary.
-3. Investigate new failures per the runbook. Group tests that share one root cause.
-4. Report:
-   - Existing local issue: add one comment with the new build link and any new evidence.
-   - Existing upstream issue only: create a local issue that links it; do not duplicate its analysis.
-   - Otherwise: create one issue with Summary, Affected tabs and builds (Prow links), Classification,
-     Confidence, Evidence (short excerpts with artifact URLs), Owning repo, Proposed fix, and
+| File | Contents |
+|---|---|
+| `manifest.json` | Per tab: `priority` (1 or 2), `recent` results (newest first; P pass, F fail, K flaky, R running), the selected failed build, whether it is `new` since the last triage, its `kind` (`latest_failed` or `earlier_failed`), and its `outcome` (`test_failures`, `setup_failure`, `job_timeout`, `no_junit`, `infra_failure`). `clusters` groups new failures by error `signature` across tabs, with matching open issues; a cluster's `priority` is that of its highest-priority tab. |
+| `tabs/{TAB}.json` | Selected build: Prow link, result, tested revision, artifact directories, and failed tests with excerpt, source location, owning SIG and feature, recurrence in recent builds, and signature. |
+| `tabs/{TAB}.failures.txt` | Full JUnit failure text. |
+| `tabs/{TAB}.build-log.txt` | Ginkgo summary, result lines, error windows, and tail of `build-log.txt`. |
+| `local_issues.json` | Open `sigwin-ci` issues in this repository, with the signatures each one covers. |
+| `upstream_issues.json` | Open `kubernetes/kubernetes` issues labeled `sig/windows` with `kind/failing-test` or `kind/flake`. |
+
+## Steps
+
+1. Read `manifest.json`. If `new` is empty, call `noop` and stop. A tab's `errors` are transient fetch
+   failures that will be retried next run; `missing` lists evidence that does not exist (for example
+   no `finished.json`); `truncated_failures` counts failed cases beyond those collected. Never treat
+   missing data as passing.
+2. Work through `clusters` in order: every priority-1 cluster before any priority-2 cluster, then newest
+   failures and widest impact first. Priority-1 tabs are the master-branch jobs listed in
+   `.github/sigwin-priorities.json`. Merge clusters that share one root cause, for example the same
+   test failing the same way on several release branches, or several jobs hitting the Prow timeout for
+   the same reason. A merged root cause takes the highest priority of its clusters.
+3. For each root cause:
+   - **Tracked here** (the cluster has `local_issues`, or an open local issue clearly describes it): add
+     one comment with the new tabs, build links, any new evidence, and the new signature tokens. Do not
+     create an issue.
+   - **Tracked upstream** (see `upstream_candidates` and `upstream_issues.json`): create a short local
+     issue that links the upstream issue and adds only new evidence.
+   - **New**: investigate per the runbook and create one issue.
+
+   Create at most 5 issues per run. Spend them on priority-1 root causes first, and use only the
+   slots left over for priority 2. Leave remaining root causes for the next run.
+4. Issue format:
+   - Title: the root cause in a few words, plus the affected job or test area.
+   - Sections: Summary; Affected tabs and builds (Prow links, `recent` pattern, recurrence);
+     Classification; Confidence (high, medium, or low, and what would confirm it); Evidence (short
+     excerpts with artifact URLs, and source links at the tested revision); Owning repo and SIG; Proposed fix;
      Verification needed.
-   - Add `fix-candidate` only when confidence is high or medium, the cause is a code or config change,
-     and the owning repo is one of the four in the runbook. Add `infra-flake` for infrastructure or
-     flaky failures, and `needs-human` when evidence is insufficient.
-5. Update `last_triaged.json` with the builds you processed.
+   - Last line: `Signatures: sigwin-sig:{SIGNATURE} sigwin-sig:{SIGNATURE} ...` with the signature of
+     every merged cluster. The collector uses these tokens to match future failures to this issue, so
+     include them in comments that add new signatures too.
+5. Labels: `fix-candidate` only when confidence is high or medium, the fix is a code or config change,
+   and the owning repo is one of the four in the runbook. `infra-flake` for infrastructure failures, Prow
+   timeouts, or flakes (`earlier_failed`, or low recurrence). `needs-human` when evidence is insufficient.
+6. Record progress: write `/tmp/gh-aw/repo-memory/default/last_triaged.json` with `next_state` from
+   `manifest.json`, but keep the `previous_state` value (or omit the tab) for any tab whose root cause
+   you did not report in this run.
