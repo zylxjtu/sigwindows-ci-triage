@@ -7,7 +7,7 @@ agent. The coding agent opens draft pull requests in a fork.
 The workflows run with
 [GitHub Agentic Workflows (gh-aw)](https://github.com/github/gh-aw). Their investigation prompt
 is adapted from the [CI Doctor](https://github.com/githubnext/agentics/blob/main/workflows/ci-doctor.md)
-sample.
+sample. See [docs/design.md](docs/design.md) for the design and the reasoning behind it.
 
 > **Status:** both workflows run in **staged mode**. They only preview issues, comments, labels,
 > and agent assignments in the run summary. Nothing is written to GitHub.

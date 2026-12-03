@@ -1,0 +1,220 @@
+# SIG Windows CI triage: design
+
+## Goal
+
+Monitor the [sig-windows-signal](https://testgrid.k8s.io/sig-windows-signal) TestGrid dashboard, find the root
+cause of new failures, and propose fix pull requests. A human approves every fix and every upstream PR.
+
+The system is assembled from existing tools. It runs on GitHub Actions with
+[GitHub Agentic Workflows (gh-aw)](https://github.com/github/gh-aw), GitHub issues, and the Copilot coding agent. The
+custom code is one evidence collector script and a few Markdown prompts. There is no service, database, or sandbox to
+operate.
+
+## Overview
+
+```mermaid
+flowchart LR
+  TG[TestGrid + Prow/GCS<br/>+ upstream issues]
+  subgraph R["zylxjtu/sigwindows-ci-triage"]
+    C["1. Collector step<br/>(deterministic Python)"]
+    A["2. Triage agent<br/>(gh-aw + Copilot)"]
+    I[(sigwin-ci issues)]
+    M[(repo memory:<br/>last triaged build per tab)]
+    F["3. Fix workflow<br/>(on ready-for-fix label)"]
+  end
+  CA["4. Copilot coding agent<br/>draft PR in a fork"]
+  UP["5. Human opens upstream PR<br/>Windows Prow presubmits verify"]
+  TG --> C --> A --> I
+  M --> C
+  A --> M
+  I -- "human adds ready-for-fix" --> F --> CA --> UP
+```
+
+| Step | Runs | Output |
+|---|---|---|
+| 1. Collect | Daily around 14:00 UTC, before the agent | Evidence files for each tab's newest untriaged failed build |
+| 2. Triage | Copilot agent in the gh-aw sandbox | One issue per new root cause, or a comment on an existing one, labeled `fix-candidate`, `infra-flake`, or `needs-human` |
+| 3. Approve | Human | Adds `ready-for-fix` to an issue whose diagnosis is right |
+| 4. Fix | Copilot coding agent | Draft PR in the fork of the owning repository |
+| 5. Submit | Human | Upstream PR. Windows Prow jobs are the real verification. |
+
+## Components
+
+| Component | File | Role |
+|---|---|---|
+| Collector | [`.github/scripts/collect_sigwin_failures.py`](../.github/scripts/collect_sigwin_failures.py) | Selects builds, extracts evidence, groups failures, matches issues, and proposes state |
+| Triage workflow | [`.github/workflows/sigwin-ci-triage.md`](../.github/workflows/sigwin-ci-triage.md) | Schedule, permissions, network allowlist, collector step, and agent prompt |
+| Runbook | [`.github/runbooks/sigwin-ci.md`](../.github/runbooks/sigwin-ci.md) | Investigation procedure, data-source URLs, and common failure patterns. Loaded at run time. |
+| Priorities | [`.github/sigwin-priorities.json`](../.github/sigwin-priorities.json) | Priority-1 tabs (master-branch jobs) |
+| Fix workflow | [`.github/workflows/sigwin-ci-fix.md`](../.github/workflows/sigwin-ci-fix.md) | Hands an approved issue to the Copilot coding agent |
+| Incident store | GitHub issues labeled `sigwin-ci` | One issue per root cause, with `sigwin-sig:` signature tokens |
+| State | gh-aw repo memory, `memory/default` branch | `last_triaged.json`: tab to last triaged build ID |
+
+## Triage run
+
+Within one GitHub Actions run, in this order:
+
+1. Check out the repository and clone repo memory.
+2. **Collector** writes evidence to `/tmp/gh-aw/agent/sigwin/` and a status table to the step summary. It runs outside
+   the agent firewall and takes about 10 seconds for the whole dashboard.
+3. **Agent** reads the evidence, investigates further where needed, and emits issues, comments, and labels as safe
+   outputs. It then writes `last_triaged.json` for the tabs it reported.
+4. A separate **safe-outputs job** performs the GitHub writes. The **repo-memory job** pushes the state.
+
+### Collector
+
+**Job path.** Each tab maps to its GCS path through TestGrid's table `query` field. The fallbacks are a
+`{job}.Overall` row in the table, then in the summary. This lookup order comes from k8s_test_analyzer.
+
+**Build selection.**
+
+- Consider the last 10 builds, newest first, and pick the newest failed build not already in `last_triaged.json`.
+- Skip running builds. A build counts as finished only once its `finished.json` exists in GCS. A failed column without
+  one is treated as running and the next older failed build is used.
+- `latest_failed` means the newest finished build failed. `earlier_failed` means a newer build passed, usually a flake.
+- One build per tab per run. Older failures show up in each test's recurrence count, for example `7/7` or `1/7`.
+
+**Evidence.** For the selected build:
+
+- result and tested revision from `finished.json`;
+- artifact directories;
+- failed JUnit cases with source location, SIG, feature, excerpt, full text (up to 30 cases), and recurrence;
+- the last 256 KB of `build-log.txt`: Ginkgo summary, error windows (Spyglass pattern plus Ginkgo `[FAILED]` and
+  klog errors), and Prow job timeouts.
+
+Each build gets an outcome: `test_failures`, `setup_failure`, `job_timeout`, `no_junit`, or `infra_failure`.
+
+**Signatures and clusters.**
+
+- A test failure's signature hashes its first lines of failure text, with run-specific values (times, durations,
+  addresses, IPs, UUIDs, random suffixes, numbers) masked, plus the source file. The masking is adapted from
+  Kubernetes Triage.
+- Failures with the same signature group into a cluster across tabs.
+- Infrastructure failures are signed per job, never grouped across jobs. The agent decides cross-job grouping from the
+  evidence.
+
+**Issue matching.**
+
+- Open `sigwin-ci` issues are matched by the `sigwin-sig:` tokens in their bodies and comments.
+- Open `kubernetes/kubernetes` issues labeled `sig/windows` with `kind/failing-test` or `kind/flake` are fetched
+  directly, because the agent's integrity filter would hide those from non-members.
+
+**Priorities.** Tabs in `sigwin-priorities.json` are priority 1. A cluster takes the highest priority of its tabs.
+Clusters sort by priority, then newest failures, then widest impact.
+
+**State and errors.**
+
+- Transient failures (network, 5xx) go to `errors` and keep the build untriaged, so it is retried.
+- Permanent gaps (404, oversized files, unparsable JUnit, failure cap reached) go to `missing` and
+  `truncated_failures`, and do not block the build.
+- A malformed state file is ignored with a note, so it can't fail every run.
+
+**Outputs:** `manifest.json`, `tabs/{TAB}.json`, `tabs/{TAB}.failures.txt`, `tabs/{TAB}.build-log.txt`,
+`local_issues.json`, `upstream_issues.json`, and `next_state.json`.
+
+### Agent
+
+- Works through clusters in order: all priority-1 root causes before any priority-2 ones.
+- Merges clusters that share a root cause.
+- Comments on a tracked issue instead of creating a new one, and links upstream issues instead of repeating their
+  analysis.
+- Creates at most 5 issues per run, priority 1 first. Failures it doesn't reach stay untriaged for later runs.
+- Classifies each root cause as product bug, test bug, CI/job config, infra/flake, or unknown. Gives a confidence level,
+  the owning repository and SIG, and a proposed fix.
+- Adds `fix-candidate` only for medium or high confidence code or config fixes in kubernetes/kubernetes,
+  kubernetes-sigs/windows-testing, kubernetes/test-infra, or kubernetes-sigs/cluster-api-provider-azure.
+
+### Fix
+
+Adding `ready-for-fix` triggers the fix workflow. It assigns the issue to the Copilot coding agent, targeting the
+matching fork: `zylxjtu/kubernetes`, `windows-testing`, `test-infra`, or `cluster-api-provider-azure`. The agent opens
+a draft PR. The instructions forbid skipping, weakening, or re-tagging tests, and require stating that Windows e2e
+verification on Prow is still needed.
+
+## Design decisions
+
+### Deterministic collector, agent for judgment
+
+The collector handles work that must give the same answer every run and work on known formats:
+
+- which build is new;
+- what was already triaged;
+- matching failures to issues;
+- parsing TestGrid, GCS, and JUnit.
+
+The agent handles judgment: root cause, grouping by cause, reading source, issue or comment, and the fix proposal.
+
+Letting the agent fetch everything itself was rejected:
+
+- The TestGrid summary has no build links and truncates messages to about 140 characters. That means about 5 fetches
+  per tab before any analysis.
+- JUnit files reach several MB.
+- Subtle traps would have to be rediscovered every run, and a wrong guess looks as confident as a right one. Examples:
+  running columns, Prow timeouts without JUnit, `[FAILED]` lines missed by the Spyglass pattern, and unit-test names
+  repeated across packages.
+- Inconsistent state tracking would cause duplicate or missed issues.
+
+This follows gh-aw's
+[DeterministicOps](https://github.com/github/gh-aw/blob/main/docs/src/content/docs/patterns/deterministic-ops.md)
+pattern.
+
+### gh-aw instead of a custom service
+
+An earlier plan
+([v1](https://github.com/zylxjtu/knowledge/blob/main/sigwindows_design_plan.md)) proposed a Python service with
+SQLite, runner adapters, a Podman sandbox, and a separate publisher. gh-aw covers each of those:
+
+| v1 component | gh-aw equivalent |
+|---|---|
+| Scheduling | Actions schedule |
+| Engines | Copilot, Claude, Codex |
+| Sandbox | Firewall with domain allowlist, read-only agent job |
+| Publisher | Safe outputs |
+| State | Repo memory |
+| Fix | Copilot coding agent |
+
+### Reuse from k8s_test_analyzer
+
+[k8s_test_analyzer](https://github.com/zylxjtu/k8s_test_analyzer) contributed:
+
+- the tab-to-job lookup order from `TestGridClient.get_prowjob_name`;
+- the finished-build rule from `GCSClient.is_build_finished`;
+- SIG and feature extraction and XML cleanup from `JUnitParser`;
+- the failure, regression, and flake guidance in its debugging guides.
+
+Its regex job-name fallback was left out because it maps `windows-unit-master` and `windows-e2e-node-master` to paths
+that don't exist. Its gcsweb scraping, whole-build downloads, and vector indexing were not needed.
+
+### Alternatives not chosen
+
+| Option | Reason |
+|---|---|
+| Copilot automations | Private or internal repos only, and actions stay within one repo, so no PRs to forks |
+| OpenHands SDK | Would still need self-hosted scheduling, state, and publishing |
+| HolmesGPT, Sippy, Kubernetes Triage/Kettle | Heavy dependencies, or require BigQuery, Postgres, or Redis. Ideas borrowed only. |
+
+## Security and guardrails
+
+- The agent job is read-only. Its network is limited to GitHub, TestGrid, GCS, and Prow.
+- GitHub writes go through typed safe outputs, capped per run: 5 issues, 10 comments, 10 label changes.
+- Logs, JUnit text, artifacts, and issue bodies are untrusted data. The prompt and runbook say so, and the agent sees
+  excerpts rather than raw logs.
+- Each run is capped at 500 AI credits and 45 minutes.
+- Fixes need a human label, and upstream PRs need a human. Nothing merges automatically.
+- Linux checks on GitHub runners don't verify Windows behavior. Windows Prow jobs on the upstream PR do.
+
+## Rollout
+
+Both workflows start in staged mode, which previews writes without making them. See the
+[README](../README.md#rollout) for the steps from preview to live.
+
+## Limitations and future work
+
+- **Agent tools.** Expose bounded tools to the agent through gh-aw MCP Scripts, ported from k8s_test_analyzer's MCP
+  tools: list artifacts, read a byte range, grep a file, and find the pass-to-fail regression with a revision compare
+  link. This would replace raw `curl` in deeper investigations.
+- **Coverage.** One build per tab per run, a 10-build window, 30 failed cases per build, and a 256 KB log tail. The full
+  failure text is kept, and gaps are reported in `missing` and `truncated_failures`.
+- **Fix capacity.** The Copilot coding agent has a 59-minute session limit. Whether it can build and unit-test
+  Kubernetes within that limit still needs to be checked on the fork.
+- **Outcome tracking.** Not implemented yet: following PR checks and recurrence after a fix merges.
