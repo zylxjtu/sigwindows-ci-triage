@@ -16,7 +16,7 @@ sample. See [docs/design.md](docs/design.md) for the design and the reasoning be
 
 | Step | Trigger | What happens |
 |---|---|---|
-| Triage ([`sigwin-ci-triage.md`](.github/workflows/sigwin-ci-triage.md)) | Daily at 7:30 AM Pacific (PST/PDT), or manual | A deterministic collector step gathers evidence for each tab's newest failed build (see [Evidence collector](#evidence-collector)). Copilot starts from that evidence, digs deeper into Prow/GCS artifacts and Kubernetes source when needed, and opens one `sigwin-ci` issue per new root cause or comments on an existing one. It labels each issue `fix-candidate`, `infra-flake`, or `needs-human`. |
+| Triage ([`sigwin-ci-triage.md`](.github/workflows/sigwin-ci-triage.md)) | Daily at 15:00 UTC (7:00 AM PST, 8:00 AM PDT), or manual | A deterministic collector step gathers evidence for each tab's newest failed build (see [Evidence collector](#evidence-collector)). Copilot starts from that evidence, digs deeper into Prow/GCS artifacts and Kubernetes source when needed, and opens one `sigwin-ci` issue per new root cause or comments on an existing one. It labels each issue `fix-candidate`, `infra-flake`, or `needs-human`. |
 | Approve | You | Add the `ready-for-fix` label to an issue whose diagnosis you agree with. |
 | Fix ([`sigwin-ci-fix.md`](.github/workflows/sigwin-ci-fix.md)) | `ready-for-fix` label | Assigns the issue to the Copilot coding agent. The agent opens a draft PR in the fork of the owning repository: `zylxjtu/kubernetes`, `windows-testing`, `test-infra`, or `cluster-api-provider-azure`. |
 | Submit | You | Review the draft PR, rebase the fix onto upstream, and open the upstream PR. Windows Prow presubmits verify it. |
