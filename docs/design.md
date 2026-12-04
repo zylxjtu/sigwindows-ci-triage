@@ -224,6 +224,8 @@ Both workflows start in staged mode, which previews writes without making them. 
 
 ## Limitations and future work
 
+The actionable list is in [TODO.md](../TODO.md).
+
 - **Agent tools.** Expose bounded tools to the agent through gh-aw MCP Scripts, ported from k8s_test_analyzer's MCP
   tools: list artifacts, read a byte range, grep a file, and find the pass-to-fail regression with a revision compare
   link. This would replace raw `curl` in deeper investigations.
