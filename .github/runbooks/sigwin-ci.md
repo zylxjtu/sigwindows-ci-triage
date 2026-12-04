@@ -32,7 +32,7 @@ directory before fetching, and fetch them only when the error points at the node
      Ginkgo progress before the timeout to find what was slow or hung.
    - `no_junit` or `infra_failure`: the build failed outside the tests. Use the build-log error windows.
 3. Classify as: product bug, test bug, CI/job config, infra/flake, or unknown. A test that fails in only some recent
-   builds (`recurrence`, `earlier_failed`) is likely a flake unless the evidence says otherwise.
+   builds (low `recurrence`) is likely a flake unless the evidence says otherwise.
 4. For code causes, read the code at the tested revision and name the owning repo:
    `kubernetes/kubernetes`, `kubernetes-sigs/windows-testing`, `kubernetes/test-infra`, or
    `kubernetes-sigs/cluster-api-provider-azure`.

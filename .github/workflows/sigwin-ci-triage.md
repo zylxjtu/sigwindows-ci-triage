@@ -56,7 +56,7 @@ runbook URLs only when you need more than the collected excerpts.
 
 | File | Contents |
 |---|---|
-| `manifest.json` | Per tab: `priority` (1 or 2), `recent` results (newest first; P pass, F fail, K flaky, R running), the selected failed build, whether it is `new` since the last triage, its `kind` (`latest_failed` or `earlier_failed`), and its `outcome` (`test_failures`, `setup_failure`, `job_timeout`, `no_junit`, `infra_failure`). `clusters` groups new failures by error `signature` across tabs, with matching open issues; a cluster's `priority` is that of its highest-priority tab. |
+| `manifest.json` | Per tab: `priority` (1 or 2), the `latest_build` and its `result` with JUnit `passed`, `failed`, and `total` counts, `recent` results (newest first; P pass, F fail, K flaky, R running), the selected build (the latest finished build, selected only if it failed), whether it is `new` since the last triage, and its `outcome` (`test_failures`, `setup_failure`, `job_timeout`, `no_junit`, `infra_failure`). `clusters` groups new failures by error `signature` across tabs, with matching open issues; a cluster's `priority` is that of its highest-priority tab. |
 | `tabs/{TAB}.json` | Selected build: Prow link, result, tested revision, artifact directories, and failed tests with excerpt, source location, owning SIG and feature, recurrence in recent builds, and signature. |
 | `tabs/{TAB}.failures.txt` | Full JUnit failure text. |
 | `tabs/{TAB}.build-log.txt` | Ginkgo summary, result lines, error windows, and tail of `build-log.txt`. |
@@ -69,8 +69,8 @@ runbook URLs only when you need more than the collected excerpts.
    failures that will be retried next run; `missing` lists evidence that does not exist (for example
    no `finished.json`); `truncated_failures` counts failed cases beyond those collected. Never treat
    missing data as passing.
-2. Work through `clusters` in order: every priority-1 cluster before any priority-2 cluster, then newest
-   failures and widest impact first. Priority-1 tabs are the master-branch jobs listed in
+2. Work through `clusters` in order: every priority-1 cluster before any priority-2 cluster, then widest
+   impact first. Priority-1 tabs are the master-branch jobs listed in
    `.github/sigwin-priorities.json`. Merge clusters that share one root cause, for example the same
    test failing the same way on several release branches, or several jobs hitting the Prow timeout for
    the same reason. A merged root cause takes the highest priority of its clusters.
@@ -95,7 +95,7 @@ runbook URLs only when you need more than the collected excerpts.
      include them in comments that add new signatures too.
 5. Labels: `fix-candidate` only when confidence is high or medium, the fix is a code or config change,
    and the owning repo is one of the four in the runbook. `infra-flake` for infrastructure failures, Prow
-   timeouts, or flakes (`earlier_failed`, or low recurrence). `needs-human` when evidence is insufficient.
+   timeouts, or flakes (low `recurrence` in recent builds). `needs-human` when evidence is insufficient.
 6. Record progress: write `/tmp/gh-aw/repo-memory/default/last_triaged.json` with `next_state` from
    `manifest.json`, but keep the `previous_state` value (or omit the tab) for any tab whose root cause
    you did not report in this run.

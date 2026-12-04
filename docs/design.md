@@ -32,7 +32,7 @@ flowchart LR
 
 | Step | Runs | Output |
 |---|---|---|
-| 1. Collect | Daily at 15:07 UTC (7:07 AM PST, 8:07 AM PDT), before the agent | Evidence files for each tab's newest untriaged failed build |
+| 1. Collect | Daily at 15:07 UTC (7:07 AM PST, 8:07 AM PDT), before the agent | Evidence files for each tab whose latest finished build failed and is untriaged |
 | 2. Triage | Copilot agent in the gh-aw sandbox | One issue per new root cause, or a comment on an existing one, labeled `fix-candidate`, `infra-flake`, or `needs-human` |
 | 3. Approve | Human | Adds `ready-for-fix` to an issue whose diagnosis is right |
 | 4. Fix | Copilot coding agent | Draft PR in the fork of the owning repository |
@@ -55,8 +55,9 @@ flowchart LR
 Within one GitHub Actions run, in this order:
 
 1. Check out the repository and clone repo memory.
-2. **Collector** writes evidence to `/tmp/gh-aw/agent/sigwin/` and a status table to the step summary. It runs outside
-   the agent firewall and takes about 10 seconds for the whole dashboard.
+2. **Collector** writes evidence to `/tmp/gh-aw/agent/sigwin/` and a status table to the step summary: each tab's
+   latest finished build, passing tabs first, then failing ones by priority, with JUnit passed, failed, and total
+   counts. It runs outside the agent firewall and takes about 10 seconds for the whole dashboard.
 3. **Agent** reads the evidence, investigates further where needed, and emits issues, comments, and labels as safe
    outputs. It then writes `last_triaged.json` for the tabs it reported.
 4. A separate **safe-outputs job** performs the GitHub writes. The **repo-memory job** pushes the state.
@@ -68,11 +69,12 @@ Within one GitHub Actions run, in this order:
 
 **Build selection.**
 
-- Consider the last 10 builds, newest first, and pick the newest failed build not already in `last_triaged.json`.
+- Look only at the latest finished build. Select it if it failed and is not already in `last_triaged.json`. If it
+  passed, skip the tab, even if older builds failed; a failure that has already recovered is not triaged.
 - Skip running builds. A build counts as finished only once its `finished.json` exists in GCS. A failed column without
-  one is treated as running and the next older failed build is used.
-- `latest_failed` means the newest finished build failed. `earlier_failed` means a newer build passed, usually a flake.
-- One build per tab per run. Older failures show up in each test's recurrence count, for example `7/7` or `1/7`.
+  one is treated as running, so the next older build counts as the latest finished one.
+- The last 10 builds are context only: the `recent` pattern and each test's recurrence count, for example `7/10` or
+  `1/10`.
 
 **Evidence.** For the selected build:
 
@@ -100,7 +102,7 @@ Each build gets an outcome: `test_failures`, `setup_failure`, `job_timeout`, `no
   directly, because the agent's integrity filter would hide those from non-members.
 
 **Priorities.** Tabs in `sigwin-priorities.json` are priority 1. A cluster takes the highest priority of its tabs.
-Clusters sort by priority, then newest failures, then widest impact.
+Clusters sort by priority, then widest impact.
 
 **State and errors.**
 
@@ -213,7 +215,8 @@ Both workflows start in staged mode, which previews writes without making them. 
 - **Agent tools.** Expose bounded tools to the agent through gh-aw MCP Scripts, ported from k8s_test_analyzer's MCP
   tools: list artifacts, read a byte range, grep a file, and find the pass-to-fail regression with a revision compare
   link. This would replace raw `curl` in deeper investigations.
-- **Coverage.** One build per tab per run, a 10-build window, 30 failed cases per build, and a 256 KB log tail. The full
+- **Coverage.** Only the latest finished build per tab is triaged, so a failure that recovers before the next run
+  is never reported. Also 30 failed cases per build and a 256 KB log tail. The full
   failure text is kept, and gaps are reported in `missing` and `truncated_failures`.
 - **Fix capacity.** The Copilot coding agent has a 59-minute session limit. Whether it can build and unit-test
   Kubernetes within that limit still needs to be checked on the fork.

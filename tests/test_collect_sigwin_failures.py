@@ -16,37 +16,34 @@ BUILDS = ["105", "104", "103", "102", "101"]
 
 
 class SelectBuildTest(unittest.TestCase):
-    def select(self, overall, last_triaged=None, lookback=10):
-        return collector.select_build(overall, BUILDS, last_triaged, lookback)
+    def select(self, overall, last_triaged=None):
+        return collector.select_build(overall, BUILDS, last_triaged)
 
-    def test_skips_running_build_and_picks_newest_failure(self):
+    def test_skips_running_build_and_selects_latest_finished_failure(self):
         overall = collector.expand_rle([
             {"count": 1, "value": RUNNING}, {"count": 2, "value": FAIL}, {"count": 2, "value": PASS},
         ])
         sel = self.select(overall)
-        self.assertEqual((sel["build"], sel["kind"], sel["new"]), ("104", "latest_failed", True))
+        self.assertEqual((sel["build"], sel["new"]), ("104", True))
 
-    def test_failure_behind_a_newer_pass_is_earlier_failed(self):
-        sel = self.select([PASS, FAIL, PASS, PASS, PASS])
-        self.assertEqual((sel["build"], sel["kind"]), ("104", "earlier_failed"))
+    def test_older_failure_is_ignored_when_latest_finished_build_passed(self):
+        self.assertIsNone(self.select([RUNNING, PASS, FAIL, FAIL, FAIL]))
 
     def test_only_builds_newer_than_last_triaged_are_new(self):
         self.assertFalse(self.select([FAIL, PASS, PASS, PASS, PASS], last_triaged="105")["new"])
         self.assertTrue(self.select([FAIL, PASS, PASS, PASS, PASS], last_triaged="104")["new"])
-
-    def test_failure_outside_lookback_is_ignored(self):
-        self.assertIsNone(self.select([PASS, PASS, FAIL, PASS, PASS], lookback=2))
 
     def test_unparsable_last_triaged_counts_as_new(self):
         self.assertTrue(self.select([FAIL, PASS, PASS, PASS, PASS], last_triaged="")["new"])
 
 
 class RunningBuildTest(unittest.TestCase):
-    def test_failed_column_without_finished_json_is_treated_as_running(self):
+    @staticmethod
+    def collect(statuses):
         table = {
             "query": "kubernetes-ci-logs/logs/job",
             "changelists": ["105", "104", "103"],
-            "tests": [{"name": "job.Overall", "statuses": [{"count": 2, "value": FAIL}, {"count": 1, "value": PASS}]}],
+            "tests": [{"name": "job.Overall", "statuses": statuses}],
         }
 
         def fake_fetch_json(url, **kwargs):
@@ -66,13 +63,43 @@ class RunningBuildTest(unittest.TestCase):
                 mock.patch.object(collector, "fetch", fake_fetch), \
                 tempfile.TemporaryDirectory() as d:
             pathlib.Path(d, "tabs").mkdir()
-            info = collector.collect_tab("tab", {}, args, None, pathlib.Path(d))
+            return collector.collect_tab("tab", {}, args, None, pathlib.Path(d))
+
+    def test_failed_column_without_finished_json_is_treated_as_running(self):
+        info = self.collect([{"count": 2, "value": FAIL}, {"count": 1, "value": PASS}])
         self.assertEqual(info["selected"]["build"], "104")
-        self.assertEqual(info["selected"]["kind"], "latest_failed")
         self.assertEqual(info["running_builds"], ["105"])
         self.assertEqual(info["recent"], "RFP")
         self.assertEqual(info["finished"]["revision"], "v1")
         self.assertEqual(info["errors"], [])
+
+    def test_nothing_selected_when_build_behind_running_one_passed(self):
+        info = self.collect([{"count": 1, "value": FAIL}, {"count": 2, "value": PASS}])
+        self.assertIsNone(info["selected"])
+        self.assertEqual(info["running_builds"], ["105"])
+        self.assertEqual(info["recent"], "RPP")
+        self.assertEqual((info["latest_build"], info["result"]), ("104", "passed"))
+
+
+class SummaryTest(unittest.TestCase):
+    @staticmethod
+    def tab(name, priority, result, new=False, outcome=None, junit=None):
+        t = {"tab": name, "priority": priority, "result": result, "new": new, "outcome": outcome,
+             "latest_build": "1" if result else None, "prow_url": "u", "recent": "", "errors": [], "missing": []}
+        t.update(collector.test_counts({"junit": junit}))
+        return t
+
+    def test_passing_first_then_failing_then_unknown_with_priority_second(self):
+        junit = {"files": [{}], "cases": 10, "failed": 2, "skipped": 3}
+        tabs = [
+            self.tab("f2", 2, "failed"), self.tab("u1", 1, None),
+            self.tab("f1", 1, "failed", new=True, outcome="test_failures", junit=junit),
+            self.tab("p2", 2, "passed"), self.tab("p1", 1, "passed"),
+        ]
+        rows = [line for line in collector.render_summary(tabs, 0) if line.startswith("| ") and "Tab" not in line]
+        self.assertEqual([r.split(" | ")[2] for r in rows], ["p1", "p2", "f1", "f2", "u1"])
+        self.assertIn("| 5 | 2 | 7 | test_failures |", rows[2])
+        self.assertIn("| — | — | — | triaged earlier |", rows[3])
 
 
 class StateTest(unittest.TestCase):
@@ -99,16 +126,16 @@ class StateTest(unittest.TestCase):
 
 class PriorityTest(unittest.TestCase):
     @staticmethod
-    def tab(name, priority, sig, kind="latest_failed"):
+    def tab(name, priority, sig):
         return {
-            "tab": name, "priority": priority, "selected": {"new": True, "kind": kind},
+            "tab": name, "priority": priority, "selected": {"new": True},
             "failures": [{"signature": sig, "name": f"test-{sig}", "excerpt": "", "setup": False}],
         }
 
     def test_priority_1_sorts_first_and_a_shared_cluster_takes_highest_priority(self):
         tabs = [
             self.tab("p2-a", 2, "aaaaaaaaaaaa"), self.tab("p2-b", 2, "aaaaaaaaaaaa"),
-            self.tab("p1-flaky", 1, "bbbbbbbbbbbb", kind="earlier_failed"),
+            self.tab("p1-b", 1, "bbbbbbbbbbbb"),
             self.tab("p2-c", 2, "cccccccccccc"), self.tab("p1-d", 1, "cccccccccccc"),
         ]
         clusters = collector.build_clusters(tabs, [], [])

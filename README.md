@@ -16,7 +16,7 @@ sample. See [docs/design.md](docs/design.md) for the design and the reasoning be
 
 | Step | Trigger | What happens |
 |---|---|---|
-| Triage ([`sigwin-ci-triage.md`](.github/workflows/sigwin-ci-triage.md)) | Daily at 15:07 UTC (7:07 AM PST, 8:07 AM PDT), or manual | A deterministic collector step gathers evidence for each tab's newest failed build (see [Evidence collector](#evidence-collector)). Copilot starts from that evidence, digs deeper into Prow/GCS artifacts and Kubernetes source when needed, and opens one `sigwin-ci` issue per new root cause or comments on an existing one. It labels each issue `fix-candidate`, `infra-flake`, or `needs-human`. |
+| Triage ([`sigwin-ci-triage.md`](.github/workflows/sigwin-ci-triage.md)) | Daily at 15:07 UTC (7:07 AM PST, 8:07 AM PDT), or manual | A deterministic collector step gathers evidence for each tab whose latest finished build failed (see [Evidence collector](#evidence-collector)). Copilot starts from that evidence, digs deeper into Prow/GCS artifacts and Kubernetes source when needed, and opens one `sigwin-ci` issue per new root cause or comments on an existing one. It labels each issue `fix-candidate`, `infra-flake`, or `needs-human`. |
 | Approve | You | Add the `ready-for-fix` label to an issue whose diagnosis you agree with. |
 | Fix ([`sigwin-ci-fix.md`](.github/workflows/sigwin-ci-fix.md)) | `ready-for-fix` label | Assigns the issue to the Copilot coding agent. The agent opens a draft PR in the fork of the owning repository: `zylxjtu/kubernetes`, `windows-testing`, `test-infra`, or `cluster-api-provider-azure`. |
 | Submit | You | Review the draft PR, rebase the fix onto upstream, and open the upstream PR. Windows Prow presubmits verify it. |
@@ -30,11 +30,13 @@ Investigation guidance shared by the workflows lives in
 the agent, outside its firewall, using only the Python standard library. It takes about 10 seconds for
 the whole dashboard. For each tab it:
 
-1. Resolves the tab's GCS job path and selects the newest failed build in the last 10 builds from
-   TestGrid, skipping it if repo memory (`last_triaged.json`) shows it was already triaged. Running
-   builds are skipped. A build counts as finished only once its `finished.json` exists in GCS; a
-   failed column without one is treated as running (`running_builds`), the next older failed build
-   is used instead, and the running build is picked up on a later run.
+1. Resolves the tab's GCS job path and looks only at the latest finished build. It selects that
+   build if it failed and repo memory (`last_triaged.json`) doesn't show it as already triaged. If
+   the latest finished build passed, the tab is skipped, even if older builds failed. Running builds
+   are skipped. A build counts as finished only once its `finished.json` exists in GCS; a failed
+   column without one is treated as running (`running_builds`), so the next older build counts as
+   the latest finished one, and the running build is picked up on a later run. The last 10 builds
+   are used only for context: the `recent` pattern and each test's recurrence count.
 2. Reads the build result and tested revision, and lists artifact directories.
 3. Finds JUnit files with a server-side GCS glob and extracts failed cases with their source location,
    owning SIG and feature, a short excerpt, the full text, and how often each test failed recently.
@@ -46,7 +48,18 @@ the whole dashboard. For each tab it:
 It then groups failures across tabs by a normalized error signature, matches signatures to open
 `sigwin-ci` issues (via `sigwin-sig:` tokens in issue bodies and comments), and lists open
 `kubernetes/kubernetes` `sig/windows` failing-test and flake issues. Results go to
-`/tmp/gh-aw/agent/sigwin/`, with a summary table in the run's step summary.
+`/tmp/gh-aw/agent/sigwin/`.
+
+It also writes a status table to the run's step summary. Each row is a tab's latest finished build, with passing
+tabs first, then failing ones, each ordered by priority. Columns:
+
+| Column | Meaning |
+|---|---|
+| Result | ✅ passed or ❌ failed. ⚪ means no finished build was found or it could not be determined. |
+| Passed / Failed / Total | JUnit test cases in that build. Total is passed plus failed; skipped tests are excluded. — means the build produced no JUnit, for example after a Prow job timeout. |
+| Outcome | For a new failure: `test_failures`, `setup_failure`, `job_timeout`, `no_junit`, or `infra_failure`. *triaged earlier* means a previous run already handled this build. |
+| Errors | Transient fetch failures: network errors, timeouts, or HTTP 5xx after 3 retries. A new failure with errors is not marked triaged, so it is retried next run. |
+| Missing | Evidence that doesn't exist or can't be read: HTTP 404, a file over the size cap, or invalid JSON or XML. It is not retried. |
 
 Collector state only advances for builds collected without transient errors (network or server
 failures), so those are retried next run. Permanent gaps such as missing files or more failed cases
