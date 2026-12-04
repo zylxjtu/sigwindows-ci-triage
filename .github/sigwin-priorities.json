@@ -2,8 +2,6 @@
   "priority_1_tabs": [
     "capz-windows-master",
     "capz-windows-master-2025",
-    "capz-windows-master-hyperv",
-    "capz-windows-master-serial-slow",
     "windows-e2e-node-master",
     "windows-unit-master"
   ]

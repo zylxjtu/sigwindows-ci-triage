@@ -87,8 +87,7 @@ python3 -m unittest discover -s tests
 ### Priorities
 
 [`.github/sigwin-priorities.json`](.github/sigwin-priorities.json) lists the priority-1 tabs. Today
-these are the master-branch jobs: `capz-windows-master`, `capz-windows-master-2025`,
-`capz-windows-master-hyperv`, `capz-windows-master-serial-slow`, `windows-e2e-node-master`, and
+these are `capz-windows-master`, `capz-windows-master-2025`, `windows-e2e-node-master`, and
 `windows-unit-master`. Every other tab is priority 2.
 
 - The collector tags each tab and failure group with its priority. A group spanning both priorities
