@@ -32,7 +32,7 @@ flowchart LR
 
 | Step | Runs | Output |
 |---|---|---|
-| 1. Collect | Daily at 15:00 UTC (7:00 AM PST, 8:00 AM PDT), before the agent | Evidence files for each tab's newest untriaged failed build |
+| 1. Collect | Daily at 15:07 UTC (7:07 AM PST, 8:07 AM PDT), before the agent | Evidence files for each tab's newest untriaged failed build |
 | 2. Triage | Copilot agent in the gh-aw sandbox | One issue per new root cause, or a comment on an existing one, labeled `fix-candidate`, `infra-flake`, or `needs-human` |
 | 3. Approve | Human | Adds `ready-for-fix` to an issue whose diagnosis is right |
 | 4. Fix | Copilot coding agent | Draft PR in the fork of the owning repository |

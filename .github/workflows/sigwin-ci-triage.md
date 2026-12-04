@@ -2,7 +2,7 @@
 description: Daily triage of SIG Windows TestGrid failures. Files one evidence-backed issue per root cause.
 on:
   schedule:
-    - cron: "0 15 * * *"  # 15:00 UTC daily: 7:00 AM PST, 8:00 AM PDT
+    - cron: "7 15 * * *"  # 15:07 UTC daily (off the hour, which GitHub may delay or drop under load)
   workflow_dispatch:
 permissions:
   contents: read
