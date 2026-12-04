@@ -42,9 +42,19 @@ safe-outputs:
     deduplicate-by-title: true
   add-comment:
     target: "*"
+    pull-requests: false
     max: 10
   add-labels:
     allowed: [fix-candidate, infra-flake, needs-human]
+    max-labels: 1                 # each call adds exactly one triage label
+    pull-requests: false
+    required-labels: [sigwin-ci]  # only issues this workflow created
+    target: "*"
+    max: 10
+  remove-labels:
+    allowed: [fix-candidate, infra-flake, needs-human]
+    required-labels: [sigwin-ci]
+    pull-requests: false
     target: "*"
     max: 10
 ---
@@ -87,7 +97,8 @@ runbook URLs only when you need more than the collected excerpts.
 3. For each root cause:
    - **Tracked here** (the cluster has `local_issues`, or an open local issue clearly describes it): add
      one comment with the new tabs, build links, any new evidence, and the new signature tokens. Do not
-     create an issue.
+     create an issue. If the new evidence changes the issue's classification, relabel it as described in
+     step 5.
    - **Tracked upstream** (see `upstream_candidates` and `upstream_issues.json`): create a short local
      issue that links the upstream issue and adds only new evidence.
    - **New**: investigate per the runbook and create one issue.
@@ -103,9 +114,23 @@ runbook URLs only when you need more than the collected excerpts.
    - Last line: `Signatures: sigwin-sig:{SIGNATURE} sigwin-sig:{SIGNATURE} ...` with the signature of
      every merged cluster. The collector uses these tokens to match future failures to this issue, so
      include them in comments that add new signatures too.
-5. Labels: `fix-candidate` only when confidence is high or medium, the fix is a code or config change,
-   and the owning repo is one of the four in the runbook. `infra-flake` for infrastructure failures, Prow
-   timeouts, or flakes (low `recurrence` in recent builds). `needs-human` when evidence is insufficient.
+5. Labels: give every issue exactly one triage label, derived from its classification:
+
+   | Classification | Condition | Label |
+   |---|---|---|
+   | Product bug, test bug, or CI/job config | Confidence medium or high, and the owning repo is one of the four in the runbook | `fix-candidate` |
+   | Infra/flake: infrastructure failures, Prow timeouts, or flakes (low `recurrence` in recent builds) | Any confidence | `infra-flake` |
+   | Anything else: unknown, low confidence, another owning repo, or missing or contradictory evidence | | `needs-human` |
+
+   - Choose one primary classification: what the proposed fix would change. For example, a test that panics
+     on unexpected output from a broken environment is a test bug if the fix changes the test.
+   - New issues: pass the label in `create_issue`.
+   - Existing issues: relabel only when new evidence in this run changes the classification. Use
+     `remove_labels` for the old triage label and `add_labels` for the new one, and in the same comment
+     state the old label, the new label, and the evidence for the change. If the issue has `ready-for-fix`
+     and is no longer a `fix-candidate`, say so at the top of the comment.
+   - Never relabel an issue that has the `triage-pinned` label; a human has fixed its classification. You
+     may still comment with new evidence, and say there if it suggests a different label.
 6. Record progress: use the `create` tool to write `/tmp/gh-aw/repo-memory/default/reported_tabs.json` as
    `{"token": "{STATE_TOKEN}", "tabs": [...]}`. The token is `state_token` from `manifest.json`. List every tab
    whose failures you reported in this run, as a new issue or a comment; leave out tabs you deferred. The next

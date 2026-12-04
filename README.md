@@ -160,10 +160,16 @@ effect without recompiling.
 | Label | Meaning |
 |---|---|
 | `sigwin-ci` | Issue created by the triage workflow |
-| `fix-candidate` | Diagnosis supports a code or config fix in a supported repository |
+| `fix-candidate` | Product bug, test bug, or CI/job config, at medium or high confidence, in a supported repository |
 | `infra-flake` | Infrastructure or flaky failure; no code fix proposed |
-| `needs-human` | Not enough evidence for a confident diagnosis |
+| `needs-human` | Anything else: unknown cause, low confidence, another owning repository, or missing evidence |
 | `ready-for-fix` | Human-approved; starts the fix workflow |
+| `triage-pinned` | Human-set triage label; the workflow comments but never relabels |
+
+Every triage issue has exactly one of `fix-candidate`, `infra-flake`, or `needs-human`. When a later run's
+evidence changes the classification, the agent swaps the label and explains why in a comment. It can only add
+or remove those three labels, only on issues labeled `sigwin-ci`, and never on issues labeled `triage-pinned`.
+To keep your own classification, set the label you want and add `triage-pinned`.
 
 ## Guardrails
 

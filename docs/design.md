@@ -129,8 +129,12 @@ Clusters sort by priority, then widest impact.
 - Creates at most 5 issues per run, priority 1 first. Failures it doesn't reach stay untriaged for later runs.
 - Classifies each root cause as product bug, test bug, CI/job config, infra/flake, or unknown. Gives a confidence level,
   the owning repository and SIG, and a proposed fix.
-- Adds `fix-candidate` only for medium or high confidence code or config fixes in kubernetes/kubernetes,
-  kubernetes-sigs/windows-testing, kubernetes/test-infra, or kubernetes-sigs/cluster-api-provider-azure.
+- Gives every issue exactly one triage label, derived from its classification: `fix-candidate` for a product bug, test
+  bug, or CI/job config at medium or high confidence in kubernetes/kubernetes, kubernetes-sigs/windows-testing,
+  kubernetes/test-infra, or kubernetes-sigs/cluster-api-provider-azure; `infra-flake` for infrastructure failures and
+  flakes; `needs-human` for everything else.
+- Swaps the label on an existing issue when new evidence changes its classification, and explains why in a comment.
+  Issues labeled `triage-pinned` keep their human-set label.
 
 ### Fix
 
@@ -204,7 +208,9 @@ that don't exist. Its gcsweb scraping, whole-build downloads, and vector indexin
 ## Security and guardrails
 
 - The agent job is read-only. Its network is limited to GitHub, TestGrid, GCS, and Prow.
-- GitHub writes go through typed safe outputs, capped per run: 5 issues, 10 comments, 10 label changes.
+- GitHub writes go through typed safe outputs, capped per run: 5 issues, 10 comments, 10 label additions, and 10
+  label removals. Label changes are limited to the three triage labels on issues labeled `sigwin-ci`, and comments and
+  labels are restricted to issues, so the workflow has no pull-request write permission.
 - Logs, JUnit text, artifacts, and issue bodies are untrusted data. The prompt and runbook say so, and the agent sees
   excerpts rather than raw logs.
 - Each run is capped at 500 AI credits and 45 minutes.
