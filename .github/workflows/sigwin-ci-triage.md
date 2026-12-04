@@ -67,7 +67,7 @@ runbook URLs only when you need more than the collected excerpts.
 | File | Contents |
 |---|---|
 | `manifest.json` | Per tab: `priority` (1 or 2), the `latest_build` and its `result` with JUnit `passed`, `failed`, and `total` counts, `recent` results (newest first; P pass, F fail, K flaky, R running), the selected build (the latest finished build, selected only if it failed), whether it is `new` since the last triage, and its `outcome` (`test_failures`, `setup_failure`, `job_timeout`, `no_junit`, `infra_failure`). `clusters` groups new failures by error `signature` across tabs, with matching open issues; a cluster's `priority` is that of its highest-priority tab. |
-| `tabs/{TAB}.json` | Selected build: Prow link, result, tested revision, artifact directories, and failed tests with excerpt, source location, owning SIG and feature, recurrence in recent builds, and signature. |
+| `tabs/{TAB}.json` | Selected build: Prow link, result, tested revision, `repo_commits` (the commit of each repository the job tested, including `kubernetes/kubernetes`), artifact directories, and failed tests with excerpt, source location, `source` (up to 3 cited Kubernetes source lines at the tested commit, each with a `url` permalink and a `raw_url`), owning SIG and feature, recurrence in recent builds, and signature. |
 | `tabs/{TAB}.failures.txt` | Full JUnit failure text. |
 | `tabs/{TAB}.build-log.txt` | Ginkgo summary, result lines, error windows, and tail of `build-log.txt`. |
 | `local_issues.json` | Open `sigwin-ci` issues in this repository, with the signatures each one covers. |
@@ -83,6 +83,11 @@ runbook URLs only when you need more than the collected excerpts.
   - `jq '.tabs[] | select(.new) | {tab, priority, outcome, failed, total}' manifest.json`
   - `jq '.clusters[] | {signature, priority, kind, tabs, tests, sigs, local_issues, upstream_candidates}' manifest.json`
   - `jq '.failures[] | {name, location, recurrence, signature, excerpt}' tabs/{TAB}.json`
+  - `jq '.failures[] | {name, source}' tabs/{TAB}.json`
+- Read source lines with `curl` from `raw.githubusercontent.com`, for example lines 530 to 560:
+  `curl -s {RAW_URL} | head -n 560 | tail -n 31`. For another file or repository, use
+  `https://raw.githubusercontent.com/{ORG}/{REPO}/{COMMIT}/{PATH}` with the commit from `repo_commits`, and link
+  to it as `https://github.com/{ORG}/{REPO}/blob/{COMMIT}/{PATH}#L{LINE}`.
 
 ## Steps
 
@@ -109,8 +114,8 @@ runbook URLs only when you need more than the collected excerpts.
    - Title: the root cause in a few words, plus the affected job or test area.
    - Sections: Summary; Affected tabs and builds (Prow links, `recent` pattern, recurrence);
      Classification; Confidence (high, medium, or low, and what would confirm it); Evidence (short
-     excerpts with artifact URLs, and source links at the tested revision); Owning repo and SIG; Proposed fix;
-     Verification needed.
+     excerpts with artifact URLs, and the relevant source lines quoted with their permalink at the tested
+     commit); Owning repo and SIG; Proposed fix; Verification needed.
    - Last line: `Signatures: sigwin-sig:{SIGNATURE} sigwin-sig:{SIGNATURE} ...` with the signature of
      every merged cluster. The collector uses these tokens to match future failures to this issue, so
      include them in comments that add new signatures too.
@@ -118,10 +123,13 @@ runbook URLs only when you need more than the collected excerpts.
 
    | Classification | Condition | Label |
    |---|---|---|
-   | Product bug, test bug, or CI/job config | Confidence medium or high, and the owning repo is one of the four in the runbook | `fix-candidate` |
+   | Product bug, test bug, or CI/job config | Confidence medium or high, the owning repo is one of the four in the runbook, and you read the cited source at the tested commit and it supports the diagnosis | `fix-candidate` |
    | Infra/flake: infrastructure failures, Prow timeouts, or flakes (low `recurrence` in recent builds) | Any confidence | `infra-flake` |
-   | Anything else: unknown, low confidence, another owning repo, or missing or contradictory evidence | | `needs-human` |
+   | Anything else: unknown, low confidence, another owning repo, missing or contradictory evidence, or source that could not be read or does not support the diagnosis | | `needs-human` |
 
+   - Before choosing `fix-candidate`, read the code the fix would change: start from the failure's `source` lines
+     with about 15 lines of context, and follow calls as needed. Base the diagnosis and the proposed fix on what the
+     code does, not on what the error message suggests.
    - Choose one primary classification: what the proposed fix would change. For example, a test that panics
      on unexpected output from a broken environment is a test bug if the fix changes the test.
    - New issues: pass the label in `create_issue`.

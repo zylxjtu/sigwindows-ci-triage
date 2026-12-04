@@ -41,6 +41,10 @@ the whole dashboard. For each tab it:
 2. Reads the build result and tested revision, and lists artifact directories.
 3. Finds JUnit files with a server-side GCS glob and extracts failed cases with their source location,
    owning SIG and feature, a short excerpt, the full text, and how often each test failed recently.
+   For each failure it also links up to 3 cited Kubernetes source lines at the tested commit, checking
+   that each file exists. The commit comes from the revision in `finished.json` (`v1.35.11-7+d06ebb6f157f94`),
+   or from the `gitCommit=` flag in unit-test build logs. The commits of the other repositories the job
+   checked out come from `clone-records.json`.
 4. Reads the last 256 KB of `build-log.txt` for the Ginkgo summary, error windows, and Prow job
    timeouts.
 5. Classifies the build as `test_failures`, `setup_failure`, `job_timeout`, `no_junit`, or
@@ -161,7 +165,7 @@ effect without recompiling.
 | Label | Meaning |
 |---|---|
 | `sigwin-ci` | Issue created by the triage workflow |
-| `fix-candidate` | Product bug, test bug, or CI/job config, at medium or high confidence, in a supported repository |
+| `fix-candidate` | Product bug, test bug, or CI/job config, at medium or high confidence, in a supported repository, confirmed by reading the cited source |
 | `infra-flake` | Infrastructure or flaky failure; no code fix proposed |
 | `needs-human` | Anything else: unknown cause, low confidence, another owning repository, or missing evidence |
 | `ready-for-fix` | Human-approved; starts the fix workflow |

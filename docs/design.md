@@ -79,8 +79,12 @@ Within one GitHub Actions run, in this order:
 **Evidence.** For the selected build:
 
 - result and tested revision from `finished.json`;
+- the tested Kubernetes commit, from that revision or, for unit tests, the build log's `gitCommit=` flag, plus the
+  commits of the other repositories the job checked out, from `clone-records.json`;
 - artifact directories;
 - failed JUnit cases with source location, SIG, feature, excerpt, full text (up to 30 cases), and recurrence;
+- for each failure, up to 3 cited Kubernetes source lines at the tested commit, as permalinks. Go runtime frames
+  are skipped, unit-test file names are resolved against the test package, and each file is checked to exist;
 - the last 256 KB of `build-log.txt`: Ginkgo summary, error windows (Spyglass pattern plus Ginkgo `[FAILED]` and
   klog errors), and Prow job timeouts.
 
@@ -131,8 +135,8 @@ Clusters sort by priority, then widest impact.
   the owning repository and SIG, and a proposed fix.
 - Gives every issue exactly one triage label, derived from its classification: `fix-candidate` for a product bug, test
   bug, or CI/job config at medium or high confidence in kubernetes/kubernetes, kubernetes-sigs/windows-testing,
-  kubernetes/test-infra, or kubernetes-sigs/cluster-api-provider-azure; `infra-flake` for infrastructure failures and
-  flakes; `needs-human` for everything else.
+  kubernetes/test-infra, or kubernetes-sigs/cluster-api-provider-azure, confirmed by reading the cited source at the
+  tested commit; `infra-flake` for infrastructure failures and flakes; `needs-human` for everything else.
 - Swaps the label on an existing issue when new evidence changes its classification, and explains why in a comment.
   Issues labeled `triage-pinned` keep their human-set label.
 

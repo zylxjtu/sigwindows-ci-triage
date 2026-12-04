@@ -2,10 +2,8 @@
 
 ## Before going live
 
-- [ ] **Read the source before `fix-candidate`.** Require the agent to fetch the cited file at the tested revision
-      (`raw.githubusercontent.com/kubernetes/kubernetes/{SHA}/{PATH}`, with the SHA after `+` in the revision) and
-      quote the relevant lines with a permalink. If the code contradicts the diagnosis or can't be fetched, label the
-      issue `needs-human`. Optionally have the collector add each failure's line number and source URL.
+- [x] **Read the source before `fix-candidate`.** The collector links the cited source lines at the tested commit,
+      and the agent must read them and quote them with a permalink; otherwise the issue is `needs-human`.
 - [ ] **Confirm the daily schedule fires.** Check for a `schedule` run after 15:07 UTC. If none appears, test with a
       temporary every-5-minutes workflow, or open a GitHub support ticket.
 - [ ] **Go live with triage.** Delete the `memory/sigwin-ci-triage` branch, remove `staged: true` from

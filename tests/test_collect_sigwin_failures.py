@@ -178,6 +178,45 @@ class PriorityTest(unittest.TestCase):
             self.assertIn("renamed-tab", notes[0])
 
 
+class SourceTest(unittest.TestCase):
+    PANIC = (
+        "[PANICKED] runtime error: slice bounds out of range [-1:]\n"
+        "In [It] at: runtime/panic.go:859 @ 12/04/26 10:00:00.000\n"
+        "k8s.io/kubernetes/test/e2e/windows.getGmsaDomainIP(...)\n"
+        "\tk8s.io/kubernetes/test/e2e/windows/gmsa_full.go:543\n"
+        "\t/home/prow/go/src/k8s.io/kubernetes/test/e2e/windows/gmsa_full.go:204 +0x1a\n"
+        "\t/root/go/pkg/mod/github.com/onsi/ginkgo/v2@v2.22.0/internal/node.go:475\n"
+    )
+
+    def test_location_skips_go_runtime_frames(self):
+        self.assertEqual(collector.failure_location(self.PANIC), "k8s.io/kubernetes/test/e2e/windows/gmsa_full.go")
+        at = "In [It] at: k8s.io/kubernetes/test/e2e/windows/eviction.go:230 @ x\n" + self.PANIC
+        self.assertEqual(collector.failure_location(at), "k8s.io/kubernetes/test/e2e/windows/eviction.go")
+        self.assertEqual(collector.failure_location("kubelet_pods_test.go:11148: mismatch"), "")
+
+    def test_tested_commit_from_revision_or_unit_log(self):
+        self.assertEqual(collector.tested_commit("v1.35.11-7+d06ebb6f157f94"), "d06ebb6f157f94")
+        log = "buildFlags: -X 'k8s.io/client-go/pkg/version.gitCommit=6892fb29c376b8a1' -X x"
+        self.assertEqual(collector.tested_commit("master", log), "6892fb29c376b8a1")
+        self.assertIsNone(collector.tested_commit("master", "no commit here"))
+
+    def test_source_frames_map_and_verify_paths(self):
+        existing = {
+            f"{collector.K8S_RAW}/abc1234/test/e2e/windows/gmsa_full.go",
+            f"{collector.K8S_RAW}/abc1234/pkg/kubelet/allocation/allocation_manager_test.go",
+        }
+        frames = collector.source_frames(self.PANIC, "Kubernetes e2e suite", "[It] gmsa", "abc1234", existing.__contains__)
+        self.assertEqual([(f["path"], f["line"]) for f in frames],
+                         [("test/e2e/windows/gmsa_full.go", 543), ("test/e2e/windows/gmsa_full.go", 204)])
+        self.assertEqual(frames[0]["url"], "https://github.com/kubernetes/kubernetes/blob/abc1234/test/e2e/windows/gmsa_full.go#L543")
+
+        unit = "allocation_manager_test.go:3460: expected TestInfeasible\nkubelet_pods_test.go:11148: mismatch"
+        frames = collector.source_frames(unit, "[sig-node] k8s.io/kubernetes/pkg/kubelet", "allocation", "abc1234",
+                                         existing.__contains__)
+        self.assertEqual([f["path"] for f in frames], ["pkg/kubelet/allocation/allocation_manager_test.go"])
+        self.assertEqual(collector.source_frames(unit, "c", "n", None, existing.__contains__), [])
+
+
 class JobResolutionTest(unittest.TestCase):
     def test_lookup_order_and_validation(self):
         overall_row = {"name": "ci-kubernetes-unit-windows-master.Overall"}

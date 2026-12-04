@@ -33,8 +33,9 @@ directory before fetching, and fetch them only when the error points at the node
    - `no_junit` or `infra_failure`: the build failed outside the tests. Use the build-log error windows.
 3. Classify as: product bug, test bug, CI/job config, infra/flake, or unknown. A test that fails in only some recent
    builds (low `recurrence`) is likely a flake unless the evidence says otherwise.
-4. For code causes, read the code at the tested revision and name the owning repo:
-   `kubernetes/kubernetes`, `kubernetes-sigs/windows-testing`, `kubernetes/test-infra`, or
+4. For code causes, read the code at the tested commit and name the owning repo. Each failure's `source` links the
+   cited Kubernetes lines; `repo_commits` gives the commit of every repository the job tested. Fixes are proposed
+   only for `kubernetes/kubernetes`, `kubernetes-sigs/windows-testing`, `kubernetes/test-infra`, or
    `kubernetes-sigs/cluster-api-provider-azure`.
 5. Compare with the last green build of the same tab when it helps (`latest_green` in the tab file). For a regression,
    compare the tested revisions of the last passing and first failing builds, and look for version bumps

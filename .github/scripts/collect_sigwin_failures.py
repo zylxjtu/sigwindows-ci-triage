@@ -48,6 +48,13 @@ MAX_FAILURE_TEXT = 20000
 MAX_EXCERPT = 2000
 SETUP_TEST_RE = re.compile(r"\b(Synchronized)?(Before|After)Suite\b")
 LOCATION_RE = re.compile(r"\bat: (\S+?\.go):\d+")
+FRAME_RE = re.compile(r"([\w./@-]+\.go):(\d+)")
+REVISION_SHA_RE = re.compile(r"\+([0-9a-f]{7,40})$")
+GIT_COMMIT_RE = re.compile(r"gitCommit=([0-9a-f]{7,40})\b")
+K8S_RAW = "https://raw.githubusercontent.com/kubernetes/kubernetes"
+K8S_BLOB = "https://github.com/kubernetes/kubernetes/blob"
+MAX_SOURCE_FRAMES = 3
+MAX_FRAME_CANDIDATES = 8
 # Prow Spyglass buildlog lens default (kubernetes-sigs/prow pkg/spyglass/lenses/buildlog/lens.go),
 # extended with Ginkgo [FAILED] markers and indented klog errors, which e2e logs nest.
 ERROR_LINE_RE = re.compile(
@@ -277,6 +284,106 @@ def resolve_gcs_prefix(table, summary_entry):
             if JOB_NAME_RE.match(job):
                 return f"{DEFAULT_LOGS_PREFIX}/{job}", source
     return None, None
+
+
+def failure_location(text):
+    """First `at:` location outside the Go runtime and standard library.
+
+    A panic's only `at:` line is runtime/panic.go, which says nothing about the
+    cause, so fall back to the first such frame in the stack trace.
+    """
+    def outside_runtime(path):
+        return "@" not in path and "/" in path and (path.startswith("/") or "." in path.split("/", 1)[0])
+
+    for path in LOCATION_RE.findall(text):
+        if outside_runtime(path):
+            return path
+    for path, _ in FRAME_RE.findall(text):
+        if outside_runtime(path):
+            return path
+    return ""
+
+
+def tested_commit(revision, log_text=""):
+    """Kubernetes commit a build tested.
+
+    E2E jobs record it in finished.json as "v1.35.11-7+d06ebb6f157f94". Unit jobs
+    record only "master" there, but their build log has the `gitCommit=` linker flag.
+    """
+    revision = revision or ""
+    match = REVISION_SHA_RE.search(revision)
+    if match:
+        return match.group(1)
+    if re.fullmatch(r"[0-9a-f]{7,40}", revision):
+        return revision
+    match = GIT_COMMIT_RE.search(log_text or "")
+    return match.group(1) if match else None
+
+
+def unit_package(classname, name):
+    """Go package of a unit-test JUnit case, e.g. "[sig-node] k8s.io/kubernetes/pkg/kubelet" + "allocation"."""
+    cls = re.sub(r"^\[[^\]]*\]\s*", "", classname).strip()
+    if cls.startswith("k8s.io/") and name and not re.search(r"\s", name):
+        return f"{cls}/{name}"
+    return ""
+
+
+def k8s_path(path, package=""):
+    """Map a stack-trace source path to a path in kubernetes/kubernetes, or None.
+
+    Candidates for staging repositories and unit-test file names are guesses that
+    the caller must verify.
+    """
+    if "@" in path:  # a module-cache copy of another repository
+        return None
+    if path.startswith("/"):
+        path = re.sub(r"^.*?/src/", "", path)
+    if path.startswith("k8s.io/kubernetes/"):
+        return path[len("k8s.io/kubernetes/"):]
+    match = re.match(r"k8s\.io/([\w-]+)/(.+)", path)
+    if match:
+        return f"staging/src/k8s.io/{match.group(1)}/{match.group(2)}"
+    if "/" not in path:
+        if package.startswith("k8s.io/kubernetes/"):
+            return f"{package[len('k8s.io/kubernetes/'):]}/{path}"
+        if package == "k8s.io/kubernetes":
+            return path
+    return None
+
+
+_URL_EXISTS = {}
+
+
+def url_exists(url):
+    if url not in _URL_EXISTS:
+        try:
+            req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(req, timeout=20):
+                _URL_EXISTS[url] = True
+        except (OSError, http.client.HTTPException):
+            _URL_EXISTS[url] = False
+    return _URL_EXISTS[url]
+
+
+def source_frames(text, classname, name, commit, exists=url_exists):
+    """Kubernetes source lines cited by a failure, with links at the tested commit."""
+    if not commit:
+        return []
+    package = unit_package(classname, name)
+    frames, seen = [], set()
+    for path, line in FRAME_RE.findall(text):
+        rel = k8s_path(path, package)
+        if not rel or (rel, line) in seen:
+            continue
+        seen.add((rel, line))
+        if len(seen) > MAX_FRAME_CANDIDATES:
+            break
+        raw = f"{K8S_RAW}/{commit}/{rel}"
+        if exists(raw):
+            frames.append({"path": rel, "line": int(line), "url": f"{K8S_BLOB}/{commit}/{rel}#L{line}", "raw_url": raw})
+            if len(frames) == MAX_SOURCE_FRAMES:
+                break
+    return frames
 
 
 def test_components(name, classname=""):
@@ -536,30 +643,7 @@ def collect_tab(tab, summary, args, last_triaged, out_dir):
         recurrence[row.get("name", "")] = f"{sum(1 for c in statuses if c in FAIL_CODES)}/{len(statuses)}"
 
     fname = safe_name(tab)
-    full = []
-    info["failures"] = []
-    for f in failures[: args.max_failures]:
-        loc = LOCATION_RE.search(f["text"])
-        location = loc.group(1) if loc else ""
-        sig_owner, feature = test_components(f["name"], f["classname"])
-        info["failures"].append({
-            "name": f["name"],
-            "classname": f["classname"],
-            "sig": sig_owner,
-            "feature": feature,
-            "signature": signature(f["text"], location),
-            "location": location,
-            "recurrence": find_recurrence(recurrence, f["classname"], f["name"]),
-            "setup": bool(SETUP_TEST_RE.search(f["name"])),
-            "excerpt": excerpt(f["text"]),
-        })
-        full.append(f"===== {f['name']}\n{f['text']}\n")
-    if len(failures) > args.max_failures:
-        info["truncated_failures"] = len(failures) - args.max_failures
-    if full:
-        (out_dir / "tabs" / f"{fname}.failures.txt").write_text("\n".join(full))
-        info["failures_file"] = f"tabs/{fname}.failures.txt"
-
+    log = ""
     last_error = timeout = ""
     try:
         log = fetch(
@@ -574,6 +658,53 @@ def collect_tab(tab, summary, args, last_triaged, out_dir):
         record_failure(info, "build-log.txt", e)
     if timeout:
         info["job_timeout"] = timeout
+
+    revision = (info.get("finished") or {}).get("revision")
+    commit = tested_commit(revision, log)
+    if not commit and not REVISION_SHA_RE.search(revision or ""):
+        try:  # unit jobs print the commit near the start of a long log
+            head = fetch(
+                f"{obj_url}/build-log.txt", headers={"Range": f"bytes=0-{LOG_TAIL_BYTES - 1}"}, max_bytes=LOG_TAIL_BYTES
+            ).decode("utf-8", "replace")
+            commit = tested_commit(None, head)
+        except FetchError:
+            pass
+    info["tested_commit"] = commit
+    # Commits of the other repositories the job checked out, for reading their source.
+    repo_commits = {"kubernetes/kubernetes": commit} if commit else {}
+    try:
+        records = fetch_json(f"{obj_url}/clone-records.json")
+        for record in records if isinstance(records, list) else []:
+            refs, sha = record.get("refs") or {}, record.get("final_sha")
+            if refs.get("org") and refs.get("repo") and sha:
+                repo_commits[f"{refs['org']}/{refs['repo']}"] = sha
+    except FetchError as e:
+        record_failure(info, "clone-records.json", e)
+    info["repo_commits"] = repo_commits
+
+    full = []
+    info["failures"] = []
+    for f in failures[: args.max_failures]:
+        location = failure_location(f["text"])
+        sig_owner, feature = test_components(f["name"], f["classname"])
+        info["failures"].append({
+            "name": f["name"],
+            "classname": f["classname"],
+            "sig": sig_owner,
+            "feature": feature,
+            "signature": signature(f["text"], location),
+            "location": location,
+            "source": source_frames(f["text"], f["classname"], f["name"], commit),
+            "recurrence": find_recurrence(recurrence, f["classname"], f["name"]),
+            "setup": bool(SETUP_TEST_RE.search(f["name"])),
+            "excerpt": excerpt(f["text"]),
+        })
+        full.append(f"===== {f['name']}\n{f['text']}\n")
+    if len(failures) > args.max_failures:
+        info["truncated_failures"] = len(failures) - args.max_failures
+    if full:
+        (out_dir / "tabs" / f"{fname}.failures.txt").write_text("\n".join(full))
+        info["failures_file"] = f"tabs/{fname}.failures.txt"
 
     if info["failures"] and all(f["setup"] for f in info["failures"]):
         info["outcome"] = "setup_failure"
