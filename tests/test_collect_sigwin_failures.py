@@ -217,6 +217,19 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(collector.source_frames(unit, "c", "n", None, existing.__contains__), [])
 
 
+class LocalIssuesTest(unittest.TestCase):
+    def test_reports_copilot_assignment(self):
+        issues = [
+            {"number": 1, "title": "a", "html_url": "u1", "labels": [], "comments": 0, "body": "sigwin-sig:aaaaaaaaaaaa",
+             "assignees": [{"login": "Copilot"}]},
+            {"number": 2, "title": "b", "html_url": "u2", "labels": [], "comments": 0, "body": "", "assignees": []},
+        ]
+        with mock.patch.object(collector, "github_json", lambda path: issues):
+            got = collector.collect_local_issues("me/repo")
+        self.assertEqual([(i["number"], i["copilot_assigned"]) for i in got], [(1, True), (2, False)])
+        self.assertEqual(got[0]["signatures"], ["aaaaaaaaaaaa"])
+
+
 class JobResolutionTest(unittest.TestCase):
     def test_lookup_order_and_validation(self):
         overall_row = {"name": "ci-kubernetes-unit-windows-master.Overall"}

@@ -752,6 +752,8 @@ def collect_local_issues(repo):
             "title": issue["title"],
             "url": issue["html_url"],
             "labels": [l["name"] for l in issue.get("labels", [])],
+            # A second coding-agent session on the same issue would duplicate work.
+            "copilot_assigned": any("copilot" in (a.get("login") or "").lower() for a in issue.get("assignees") or []),
             "signatures": sorted({s for t in texts for s in LOCAL_SIGNATURE_RE.findall(t)}),
         })
     return out

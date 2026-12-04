@@ -12,10 +12,15 @@
 ## Fix path
 
 - [ ] **Add the `GH_AW_AGENT_TOKEN` secret** (fine-grained token for this repo and the four forks; see the README).
-- [ ] **Check that the Copilot coding agent can build and unit-test Kubernetes** in `zylxjtu/kubernetes` within its
-      59-minute session limit. Add `.github/workflows/copilot-setup-steps.yml` to the fork if it needs a toolchain.
-- [ ] **Go live with fixes.** Remove `staged: true` from `sigwin-ci-fix.md`, recompile, push, and try `ready-for-fix`
-      on one high-confidence issue.
+      Once triage is live, this turns on automatic draft PRs for high-confidence `fix-candidate` issues and the
+      `sigwin-ci-base` sync.
+- [ ] **Check that the Copilot coding agent can build and unit-test Kubernetes** within its 59-minute session limit.
+      Add `.github/workflows/copilot-setup-steps.yml` to the default branch of `zylxjtu/kubernetes` if it needs a
+      toolchain.
+- [ ] **Watch the first automatic fix end to end.** Assignment by temporary ID, the label gate, and the
+      `sigwin-ci-base` sync are verified in gh-aw's code and in tests, not yet in a live run. Check the first draft PR
+      targets `sigwin-ci-base` and contains only the fix.
+- [ ] **Go live with the manual path.** Remove `staged: true` from `sigwin-ci-fix.md`, recompile, and push.
 
 ## Future
 

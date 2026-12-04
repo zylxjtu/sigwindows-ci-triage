@@ -1,5 +1,5 @@
 ---
-description: Hands an approved triage issue to the Copilot coding agent, which opens a draft PR in the matching fork.
+description: Hands an issue labeled ready-for-fix to the Copilot coding agent, which opens a draft PR in the matching fork.
 on:
   issues:
     types: [labeled]
@@ -9,6 +9,15 @@ permissions:
   issues: read
 engine: copilot
 timeout-minutes: 10
+steps:
+  - name: Sync fork base branches with upstream
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.GH_AW_AGENT_TOKEN }}
+    run: >-
+      python3 .github/scripts/sync_fork_bases.py
+      zylxjtu/kubernetes zylxjtu/windows-testing zylxjtu/test-infra zylxjtu/cluster-api-provider-azure
+      --skip-if-staged .github/workflows/sigwin-ci-fix.md
 safe-outputs:
   staged: true  # Preview only. Remove to let the workflow write to GitHub.
   assign-to-agent:
@@ -19,19 +28,28 @@ safe-outputs:
       - zylxjtu/windows-testing
       - zylxjtu/test-infra
       - zylxjtu/cluster-api-provider-azure
+    base-branch: sigwin-ci-base  # kept at upstream's tip by the sync step
+    custom-instructions: >-
+      Fix the failure described in this issue with the smallest change the evidence supports. Do not skip, weaken,
+      or retag tests. Run the relevant unit tests and gofmt. In the draft PR description, include the failing
+      TestGrid and Prow links, the root cause, a summary of the change, the checks you ran with their results, and a
+      note that Windows e2e verification on Prow is still required. The base branch tracks upstream, so keep the
+      change ready to propose upstream as is.
     github-token: ${{ secrets.GH_AW_AGENT_TOKEN }}
   add-comment:
     max: 1
 ---
 
-# Hand off fix to Copilot coding agent
+# Hand off a fix to the Copilot coding agent
 
-Read issue #${{ github.event.issue.number }}. Pick the fork that matches its "Owning repo":
-`kubernetes/kubernetes` → `zylxjtu/kubernetes`, `kubernetes-sigs/windows-testing` → `zylxjtu/windows-testing`,
-`kubernetes/test-infra` → `zylxjtu/test-infra`, `kubernetes-sigs/cluster-api-provider-azure` → `zylxjtu/cluster-api-provider-azure`.
-If the owning repo is not one of these, add a comment explaining why and stop.
+Read issue #${{ github.event.issue.number }}.
 
-Assign the issue to Copilot with that pull-request repository and these instructions:
-make the smallest fix supported by the issue evidence; do not skip, weaken, or retag tests; run the
-relevant unit tests and `gofmt`; in the draft PR body include the failing TestGrid/Prow links, root cause,
-change summary, checks actually run, and state that Windows e2e verification on Prow is still required.
+1. If Copilot is already assigned to the issue, add a comment saying a fix is already in progress and stop.
+2. Pick the fork that matches the issue's owning repo:
+   `kubernetes/kubernetes` → `zylxjtu/kubernetes`, `kubernetes-sigs/windows-testing` → `zylxjtu/windows-testing`,
+   `kubernetes/test-infra` → `zylxjtu/test-infra`, `kubernetes-sigs/cluster-api-provider-azure` →
+   `zylxjtu/cluster-api-provider-azure`. If the owning repo is not one of these, add a comment explaining why and stop.
+3. If `/tmp/gh-aw/agent/sigwin/fork_bases.json` reports `error` for that fork, add a comment with the detail and
+   stop: its base branch is not synced with upstream.
+4. Otherwise assign the issue to Copilot with that fork as the pull-request repository. The fix instructions are
+   configured in the workflow.

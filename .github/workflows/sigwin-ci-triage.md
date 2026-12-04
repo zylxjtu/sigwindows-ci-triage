@@ -33,6 +33,14 @@ steps:
     env:
       GH_TOKEN: ${{ github.token }}
     run: python3 .github/scripts/collect_sigwin_failures.py
+  - name: Sync fork base branches with upstream
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.GH_AW_AGENT_TOKEN }}
+    run: >-
+      python3 .github/scripts/sync_fork_bases.py
+      zylxjtu/kubernetes zylxjtu/windows-testing zylxjtu/test-infra zylxjtu/cluster-api-provider-azure
+      --skip-if-staged .github/workflows/sigwin-ci-triage.md
 safe-outputs:
   staged: true  # Preview only. Remove to let the workflow write to GitHub.
   create-issue:
@@ -57,6 +65,24 @@ safe-outputs:
     pull-requests: false
     target: "*"
     max: 10
+  assign-to-agent:
+    name: copilot
+    target: "*"
+    required-labels: [sigwin-ci, fix-candidate]  # gh-aw checks these on the live issue before assigning
+    max: 3
+    pull-request-repo: zylxjtu/kubernetes
+    allowed-pull-request-repos:
+      - zylxjtu/windows-testing
+      - zylxjtu/test-infra
+      - zylxjtu/cluster-api-provider-azure
+    base-branch: sigwin-ci-base  # kept at upstream's tip by the sync step
+    custom-instructions: >-
+      Fix the failure described in this issue with the smallest change the evidence supports. Do not skip, weaken,
+      or retag tests. Run the relevant unit tests and gofmt. In the draft PR description, include the failing
+      TestGrid and Prow links, the root cause, a summary of the change, the checks you ran with their results, and a
+      note that Windows e2e verification on Prow is still required. The base branch tracks upstream, so keep the
+      change ready to propose upstream as is.
+    github-token: ${{ secrets.GH_AW_AGENT_TOKEN }}
 ---
 
 # SIG Windows CI triage
@@ -70,7 +96,8 @@ runbook URLs only when you need more than the collected excerpts.
 | `tabs/{TAB}.json` | Selected build: Prow link, result, tested revision, `repo_commits` (the commit of each repository the job tested, including `kubernetes/kubernetes`), artifact directories, and failed tests with excerpt, source location, `source` (up to 3 cited Kubernetes source lines at the tested commit, each with a `url` permalink and a `raw_url`), owning SIG and feature, recurrence in recent builds, and signature. |
 | `tabs/{TAB}.failures.txt` | Full JUnit failure text. |
 | `tabs/{TAB}.build-log.txt` | Ginkgo summary, result lines, error windows, and tail of `build-log.txt`. |
-| `local_issues.json` | Open `sigwin-ci` issues in this repository, with the signatures each one covers. |
+| `local_issues.json` | Open `sigwin-ci` issues in this repository, with the signatures each one covers and whether Copilot is already assigned (`copilot_assigned`). |
+| `fork_bases.json` | Sync status of the `sigwin-ci-base` branch in each fork: `created`, `updated`, `up-to-date`, `staged`, or `error`. |
 | `upstream_issues.json` | Open `kubernetes/kubernetes` issues labeled `sig/windows` with `kind/failing-test` or `kind/flake`. |
 
 ## Tools
@@ -123,13 +150,15 @@ runbook URLs only when you need more than the collected excerpts.
 
    | Classification | Condition | Label |
    |---|---|---|
-   | Product bug, test bug, or CI/job config | Confidence medium or high, the owning repo is one of the four in the runbook, and you read the cited source at the tested commit and it supports the diagnosis | `fix-candidate` |
+   | Product bug, test bug, or CI/job config | Confidence high, the owning repo is one of the four in the runbook, and you read the cited source at the tested commit and it supports the diagnosis | `fix-candidate` |
    | Infra/flake: infrastructure failures, Prow timeouts, or flakes (low `recurrence` in recent builds) | Any confidence | `infra-flake` |
-   | Anything else: unknown, low confidence, another owning repo, missing or contradictory evidence, or source that could not be read or does not support the diagnosis | | `needs-human` |
+   | Anything else: unknown, medium or low confidence, another owning repo, missing or contradictory evidence, or source that could not be read or does not support the diagnosis | | `needs-human` |
 
    - Before choosing `fix-candidate`, read the code the fix would change: start from the failure's `source` lines
      with about 15 lines of context, and follow calls as needed. Base the diagnosis and the proposed fix on what the
      code does, not on what the error message suggests.
+   - `fix-candidate` starts an automatic draft PR (step 6), so reserve high confidence for diagnoses where the code
+     you read shows the cause and the fix is clear.
    - Choose one primary classification: what the proposed fix would change. For example, a test that panics
      on unexpected output from a broken environment is a test bug if the fix changes the test.
    - New issues: pass the label in `create_issue`.
@@ -139,7 +168,18 @@ runbook URLs only when you need more than the collected excerpts.
      and is no longer a `fix-candidate`, say so at the top of the comment.
    - Never relabel an issue that has the `triage-pinned` label; a human has fixed its classification. You
      may still comment with new evidence, and say there if it suggests a different label.
-6. Record progress: use the `create` tool to write `/tmp/gh-aw/repo-memory/default/reported_tabs.json` as
+6. Automatic fixes: request a draft PR from the Copilot coding agent for up to 3 `fix-candidate` issues per run,
+   priority 1 first.
+   - New issue: give it a `temporary_id` in `create_issue`, for example `aw_fix1`, and pass that ID as
+     `issue_number` to `assign_to_agent`.
+   - Existing issue: only one you relabeled to `fix-candidate` in this run whose `copilot_assigned` is false. Never
+     assign an issue that already has Copilot assigned.
+   - Set `pull_request_repo` to the fork of the owning repo: `kubernetes/kubernetes` → `zylxjtu/kubernetes`,
+     `kubernetes-sigs/windows-testing` → `zylxjtu/windows-testing`, `kubernetes/test-infra` → `zylxjtu/test-infra`,
+     `kubernetes-sigs/cluster-api-provider-azure` → `zylxjtu/cluster-api-provider-azure`.
+   - Skip forks whose status in `fork_bases.json` is `error`, and say so in the issue body or comment.
+   - The fix instructions are configured in the workflow; do not repeat them.
+7. Record progress: use the `create` tool to write `/tmp/gh-aw/repo-memory/default/reported_tabs.json` as
    `{"token": "{STATE_TOKEN}", "tabs": [...]}`. The token is `state_token` from `manifest.json`. List every tab
    whose failures you reported in this run, as a new issue or a comment; leave out tabs you deferred. The next
    run marks only the listed tabs as triaged, so deferred tabs come back. Do not change any other file in that

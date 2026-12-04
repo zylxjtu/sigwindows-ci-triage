@@ -18,9 +18,9 @@ remaining and planned work.
 | Step | Trigger | What happens |
 |---|---|---|
 | Triage ([`sigwin-ci-triage.md`](.github/workflows/sigwin-ci-triage.md)) | Daily at 15:07 UTC (7:07 AM PST, 8:07 AM PDT), or manual | A deterministic collector step gathers evidence for each tab whose latest finished build failed (see [Evidence collector](#evidence-collector)). Copilot starts from that evidence, digs deeper into Prow/GCS artifacts and Kubernetes source when needed, and opens one `sigwin-ci` issue per new root cause or comments on an existing one. It labels each issue `fix-candidate`, `infra-flake`, or `needs-human`. |
-| Approve | You | Add the `ready-for-fix` label to an issue whose diagnosis you agree with. |
-| Fix ([`sigwin-ci-fix.md`](.github/workflows/sigwin-ci-fix.md)) | `ready-for-fix` label | Assigns the issue to the Copilot coding agent. The agent opens a draft PR in the fork of the owning repository: `zylxjtu/kubernetes`, `windows-testing`, `test-infra`, or `cluster-api-provider-azure`. |
-| Submit | You | Review the draft PR, rebase the fix onto upstream, and open the upstream PR. Windows Prow presubmits verify it. |
+| Automatic fix | Same triage run | For up to 3 high-confidence `fix-candidate` issues per run, assigns the Copilot coding agent, which opens a draft PR in the fork of the owning repository: `zylxjtu/kubernetes`, `windows-testing`, `test-infra`, or `cluster-api-provider-azure`. See [Automatic fixes](#automatic-fixes). |
+| Manual fix ([`sigwin-ci-fix.md`](.github/workflows/sigwin-ci-fix.md)) | You add `ready-for-fix` | For any other issue you want fixed, for example a reviewed `needs-human` issue: assigns the coding agent the same way. |
+| Submit | You | Review the draft PR and open the upstream PR from its branch. Windows Prow presubmits verify it. |
 
 Investigation guidance shared by the workflows lives in
 [`.github/runbooks/sigwin-ci.md`](.github/runbooks/sigwin-ci.md).
@@ -114,6 +114,24 @@ these are `capz-windows-master`, `capz-windows-master-2025`, `windows-e2e-node-m
 - Edit the file and commit; no recompile is needed. A listed tab that is not on the dashboard,
   for example after a rename, is reported in the manifest's `errors`.
 
+## Automatic fixes
+
+A `fix-candidate` label means a product bug, test bug, or CI/job config problem diagnosed at **high** confidence in a
+supported repository, confirmed by reading the cited source. In the same run, the triage agent assigns such an issue
+to the Copilot coding agent, which works for up to 59 minutes and opens a draft PR in the matching fork:
+
+- **Gate:** gh-aw assigns only issues that carry both `sigwin-ci` and `fix-candidate` at assignment time, at most 3
+  per run, and only to the four forks. An issue already assigned to Copilot is never assigned again.
+- **Fresh base:** before the agent runs, [`sync_fork_bases.py`](.github/scripts/sync_fork_bases.py) points a
+  `sigwin-ci-base` branch in each fork at the tip of upstream's default branch, fast-forward only. The coding agent
+  branches from it (one `copilot/…` branch per issue) and targets its draft PR at it, so fixes start from current
+  upstream code while the forks' default branches stay untouched. The sync is skipped while the workflow is staged.
+- **Instructions:** the fix rules are in the workflow's `custom-instructions`: the smallest change the evidence
+  supports, no skipped or weakened tests, unit tests and `gofmt`, and a PR description with evidence, checks run,
+  and a note that Windows e2e verification on Prow is still required.
+- **Off switch:** without the `GH_AW_AGENT_TOKEN` secret, no fork is synced and nothing is assigned; triage still
+  files issues.
+
 ## Setup
 
 1. Create the required secrets. Use fine-grained PATs owned by your user account.
@@ -121,7 +139,7 @@ these are `capz-windows-master`, `capz-windows-master-2025`, `windows-e2e-node-m
    | Secret | Used by | PAT permissions |
    |---|---|---|
    | `COPILOT_GITHUB_TOKEN` | Both workflows (model access) | Account permission **Copilot Requests: Read**. [Prefilled form](https://github.com/settings/personal-access-tokens/new?name=COPILOT_GITHUB_TOKEN&description=GitHub+Agentic+Workflows+-+Copilot+engine+authentication&user_copilot_requests=read). |
-   | `GH_AW_AGENT_TOKEN` | Fix workflow (coding agent assignment) | Repository access to this repo and the four forks. Metadata **read**. Actions, contents, issues, and pull requests **read and write**. |
+   | `GH_AW_AGENT_TOKEN` | Both workflows (coding agent assignment and the `sigwin-ci-base` sync) | Repository access to this repo and the four forks. Metadata **read**. Actions, contents, issues, and pull requests **read and write**. |
 
    Each command prompts for the token without echoing it:
 
@@ -130,9 +148,9 @@ these are `capz-windows-master`, `capz-windows-master-2025`, `windows-e2e-node-m
    gh secret set GH_AW_AGENT_TOKEN --repo zylxjtu/sigwindows-ci-triage
    ```
 
-2. Before using the fix workflow, check that the Copilot coding agent can build in each fork it
-   will use. If Kubernetes needs a toolchain setup, add `.github/workflows/copilot-setup-steps.yml`
-   to that fork.
+2. Before enabling fixes, check that the Copilot coding agent can build in each fork it will use. If
+   Kubernetes needs a toolchain setup, add `.github/workflows/copilot-setup-steps.yml` to that fork's
+   default branch, where the coding agent reads it.
 
 ## Operating
 
@@ -147,12 +165,14 @@ gh aw audit <run-id>            # Detailed report for one run
 
 1. **Preview.** Run triage manually a few times. Check the staged previews in each run summary.
 2. **Go live with triage.**
-   - Remove `staged: true` from `sigwin-ci-triage.md`, run `gh aw compile`, and commit both files.
+   - Remove `staged: true` from `sigwin-ci-triage.md`, run `gh aw compile`, and commit both files. If the
+     `GH_AW_AGENT_TOKEN` secret is set, this also turns on automatic fixes; leave it unset to start with issues
+     only.
    - Delete the `memory/sigwin-ci-triage` branch. Staged runs still update repo memory, so without this
      the failures they already processed would never be filed:
      `gh api -X DELETE repos/zylxjtu/sigwindows-ci-triage/git/refs/heads/memory/sigwin-ci-triage`
-3. **Enable fixes.** Do the same for `sigwin-ci-fix.md`. At first, add `ready-for-fix` only to
-   high-confidence diagnoses.
+3. **Enable fixes.** Add `GH_AW_AGENT_TOKEN`, and remove `staged: true` from `sigwin-ci-fix.md` for the manual
+   `ready-for-fix` path.
 
 ### Changing a workflow
 
@@ -165,10 +185,10 @@ effect without recompiling.
 | Label | Meaning |
 |---|---|
 | `sigwin-ci` | Issue created by the triage workflow |
-| `fix-candidate` | Product bug, test bug, or CI/job config, at medium or high confidence, in a supported repository, confirmed by reading the cited source |
+| `fix-candidate` | Product bug, test bug, or CI/job config, at high confidence, in a supported repository, confirmed by reading the cited source. Starts an automatic draft PR. |
 | `infra-flake` | Infrastructure or flaky failure; no code fix proposed |
-| `needs-human` | Anything else: unknown cause, low confidence, another owning repository, or missing evidence |
-| `ready-for-fix` | Human-approved; starts the fix workflow |
+| `needs-human` | Anything else: unknown cause, medium or low confidence, another owning repository, or missing evidence |
+| `ready-for-fix` | Added by you to request a draft PR for an issue the automation didn't fix |
 | `triage-pinned` | Human-set triage label; the workflow comments but never relabels |
 
 Every triage issue has exactly one of `fix-candidate`, `infra-flake`, or `needs-human`. When a later run's
@@ -183,6 +203,7 @@ To keep your own classification, set the label you want and add `triage-pinned`.
 - Logs and artifacts are treated as untrusted input.
 - Failures are not fixed by skipping or weakening tests. Infra and flaky failures get labels, not
   PRs.
-- A human approves every fix and every upstream PR. Nothing is merged automatically.
+- Draft PRs are opened automatically only for high-confidence `fix-candidate` issues, at most 3 per run, and only
+  in your forks. A human reviews every draft PR and opens every upstream PR. Nothing is merged automatically.
 - Linux checks on GitHub runners don't verify Windows behavior. Windows Prow jobs on the upstream
   PR do.
