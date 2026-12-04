@@ -63,6 +63,17 @@ runbook URLs only when you need more than the collected excerpts.
 | `local_issues.json` | Open `sigwin-ci` issues in this repository, with the signatures each one covers. |
 | `upstream_issues.json` | Open `kubernetes/kubernetes` issues labeled `sig/windows` with `kind/failing-test` or `kind/flake`. |
 
+## Tools
+
+- Read files with the `view` tool, using line ranges for large files, and search them with the `grep` tool.
+- The shell allows only `cat`, `curl`, `date`, `echo`, `grep`, `head`, `jq`, `ls`, `printf`, `pwd`, `sort`,
+  `tail`, `uniq`, `wc`, and `yq`, alone or in pipes. Everything else is denied, including `python3`, `sed`,
+  `awk`, `cut`, `cp`, `mkdir`, and heredocs. Do not retry a denied command; use an allowed one instead.
+- Query JSON with `jq`. For example, in `/tmp/gh-aw/agent/sigwin/`:
+  - `jq '.tabs[] | select(.new) | {tab, priority, outcome, failed, total}' manifest.json`
+  - `jq '.clusters[] | {signature, priority, kind, tabs, tests, sigs, local_issues, upstream_candidates}' manifest.json`
+  - `jq '.failures[] | {name, location, recurrence, signature, excerpt}' tabs/{TAB}.json`
+
 ## Steps
 
 1. Read `manifest.json`. If `new` is empty, call `noop` and stop. A tab's `errors` are transient fetch
@@ -70,8 +81,7 @@ runbook URLs only when you need more than the collected excerpts.
    no `finished.json`); `truncated_failures` counts failed cases beyond those collected. Never treat
    missing data as passing.
 2. Work through `clusters` in order: every priority-1 cluster before any priority-2 cluster, then widest
-   impact first. Priority-1 tabs are the master-branch jobs listed in
-   `.github/sigwin-priorities.json`. Merge clusters that share one root cause, for example the same
+   impact first. Priority-1 tabs are listed in `.github/sigwin-priorities.json`. Merge clusters that share one root cause, for example the same
    test failing the same way on several release branches, or several jobs hitting the Prow timeout for
    the same reason. A merged root cause takes the highest priority of its clusters.
 3. For each root cause:
@@ -96,6 +106,8 @@ runbook URLs only when you need more than the collected excerpts.
 5. Labels: `fix-candidate` only when confidence is high or medium, the fix is a code or config change,
    and the owning repo is one of the four in the runbook. `infra-flake` for infrastructure failures, Prow
    timeouts, or flakes (low `recurrence` in recent builds). `needs-human` when evidence is insufficient.
-6. Record progress: write `/tmp/gh-aw/repo-memory/default/last_triaged.json` with `next_state` from
-   `manifest.json`, but keep the `previous_state` value (or omit the tab) for any tab whose root cause
-   you did not report in this run.
+6. Record progress: use the `create` tool to write `/tmp/gh-aw/repo-memory/default/reported_tabs.json` as
+   `{"token": "{STATE_TOKEN}", "tabs": [...]}`. The token is `state_token` from `manifest.json`. List every tab
+   whose failures you reported in this run, as a new issue or a comment; leave out tabs you deferred. The next
+   run marks only the listed tabs as triaged, so deferred tabs come back. Do not change any other file in that
+   folder; memory is saved automatically after the run.

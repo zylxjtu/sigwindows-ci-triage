@@ -127,24 +127,71 @@ def is_newer(build, last_triaged):
         return True
 
 
-def load_state(path):
-    """Read the tab -> build ID map written by the agent, tolerating bad content.
+STATE_FILE = "last_triaged.json"
+PENDING_FILE = "pending_state.json"
+REPORTED_FILE = "reported_tabs.json"
 
-    A malformed file must not fail the collector: the agent is the only writer,
-    and it never runs when this step fails.
-    """
+
+def read_json(path):
+    """Parse a memory file. Returns (value, note); value is None if missing or unreadable."""
     p = Path(path)
     if not p.is_file():
-        return {}, []
+        return None, None
     try:
-        raw = json.loads(p.read_text())
+        return json.loads(p.read_text()), None
     except (OSError, ValueError) as e:
-        return {}, [f"state file unreadable, starting fresh: {e}"]
+        return None, f"{p.name} unreadable, ignored: {e}"
+
+
+def clean_state(raw, name):
+    """Keep only tab -> numeric build ID entries."""
     if not isinstance(raw, dict):
-        return {}, ["state file is not a JSON object, starting fresh"]
+        return {}, [f"{name} is not a JSON object, ignored"]
     state = {k: str(v) for k, v in raw.items() if str(v).isdigit()}
     dropped = sorted(set(raw) - set(state))
-    return state, [f"ignored invalid state entries: {dropped}"] if dropped else []
+    return state, [f"{name}: ignored invalid entries {dropped}"] if dropped else []
+
+
+def load_state(path):
+    """Read the tab -> last triaged build map, tolerating bad content.
+
+    A malformed file must not fail the collector, or every later run would fail too.
+    """
+    raw, note = read_json(path)
+    if raw is None:
+        return {}, [note] if note else []
+    return clean_state(raw, Path(path).name)
+
+
+def apply_reported(state, memory_dir):
+    """Mark the tabs that the previous run's agent reported as triaged.
+
+    The previous collector saved its proposed state with a token, and the agent
+    listed the tabs it reported under the same token. Only a matching token is
+    applied: repo-memory pushes never delete files, so an old list can linger.
+    Returns (state, applied_tabs, notes).
+    """
+    pending, pending_note = read_json(Path(memory_dir) / PENDING_FILE)
+    reported, reported_note = read_json(Path(memory_dir) / REPORTED_FILE)
+    notes = [n for n in (pending_note, reported_note) if n]
+    if not isinstance(pending, dict) or not isinstance(reported, dict):
+        return state, [], notes
+    token = pending.get("token")
+    if not token or reported.get("token") != token:
+        return state, [], notes + ["no tab list from the previous run's agent; nothing applied"]
+    proposed, clean_notes = clean_state(pending.get("state"), PENDING_FILE)
+    tabs = reported.get("tabs")
+    if not isinstance(tabs, list):
+        return state, [], notes + clean_notes + [f"{REPORTED_FILE}: tabs is not a list; nothing applied"]
+    updated, applied = dict(state), []
+    for tab in tabs:
+        if isinstance(tab, str) and tab in proposed and is_newer(proposed[tab], updated.get(tab)):
+            updated[tab] = proposed[tab]
+            applied.append(tab)
+    ignored = [t for t in tabs if t not in applied]
+    if ignored:
+        clean_notes.append(f"{REPORTED_FILE}: no newer proposed build for {ignored}")
+    return updated, applied, notes + clean_notes
 
 
 def load_priorities(path, dashboard_tabs):
@@ -703,8 +750,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--dashboard", default="sig-windows-signal")
     p.add_argument("--out", default="/tmp/gh-aw/agent/sigwin")
-    p.add_argument("--state", default="/tmp/gh-aw/repo-memory/default/last_triaged.json",
-                   help="JSON map of tab to last triaged build ID; a missing file means nothing is triaged yet")
+    p.add_argument("--memory-dir", default="/tmp/gh-aw/repo-memory/default",
+                   help="gh-aw repo-memory folder holding the triage state; created if missing")
     p.add_argument("--priorities", default=str(Path(__file__).resolve().parent.parent / "sigwin-priorities.json"),
                    help="JSON file listing priority-1 tabs")
     p.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "zylxjtu/sigwindows-ci-triage"))
@@ -718,7 +765,16 @@ def main():
 
     out_dir = Path(args.out)
     (out_dir / "tabs").mkdir(parents=True, exist_ok=True)
-    previous, errors = load_state(args.state)
+    memory_dir = Path(args.memory_dir)
+    memory_dir.mkdir(parents=True, exist_ok=True)
+    previous, errors = load_state(memory_dir / STATE_FILE)
+    previous, applied, state_notes = apply_reported(previous, memory_dir)
+    (memory_dir / STATE_FILE).write_text(json.dumps(previous, indent=2, sort_keys=True) + "\n")
+    # The agent creates this file from scratch; `create` cannot overwrite.
+    (memory_dir / REPORTED_FILE).unlink(missing_ok=True)
+    token = "-".join([
+        os.environ.get("GITHUB_RUN_ID", "local"), os.environ.get("GITHUB_RUN_ATTEMPT", "1"), str(int(time.time())),
+    ])
 
     summary = fetch_json(f"{TESTGRID}/{args.dashboard}/summary")
     priority_1, notes = load_priorities(args.priorities, summary)
@@ -745,6 +801,9 @@ def main():
         errors.append(f"upstream issues: {e}")
 
     next_state = advance_state(previous, results)
+    (memory_dir / PENDING_FILE).write_text(
+        json.dumps({"token": token, "state": next_state}, indent=2, sort_keys=True) + "\n"
+    )
     for t in results:
         (out_dir / "tabs" / f"{safe_name(t['tab'])}.json").write_text(json.dumps(t, indent=2))
 
@@ -774,12 +833,11 @@ def main():
             for t in results
         ],
         "clusters": build_clusters(results, local_issues, upstream),
-        "previous_state": previous,
-        "next_state": next_state,
+        "state_token": token,
+        "state": {"applied_from_previous_run": applied, "notes": state_notes},
         "errors": errors,
     }
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
-    (out_dir / "next_state.json").write_text(json.dumps(next_state, indent=2, sort_keys=True))
     (out_dir / "local_issues.json").write_text(json.dumps(local_issues, indent=2))
     (out_dir / "upstream_issues.json").write_text(json.dumps(upstream, indent=2))
 

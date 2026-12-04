@@ -64,8 +64,19 @@ tabs first, then failing ones, each ordered by priority. Columns:
 Collector state only advances for builds collected without transient errors (network or server
 failures), so those are retried next run. Permanent gaps such as missing files or more failed cases
 than the cap are recorded under `missing` and `truncated_failures`, and don't block state. A malformed
-`last_triaged.json` is ignored rather than failing the run. The agent then records only the tabs it
-actually reported, so unreported failures are picked up again next run.
+state file is ignored rather than failing the run.
+
+Triage state lives in gh-aw repo memory, on the `memory/sigwin-ci-triage` branch:
+
+| File | Written by | Contents |
+|---|---|---|
+| `last_triaged.json` | Collector | Tab to last triaged build ID |
+| `pending_state.json` | Collector | The state this run proposes, with a per-run token |
+| `reported_tabs.json` | Agent | The tabs it reported in this run, with the same token |
+
+At the start of each run, the collector marks as triaged only the tabs the previous run's agent listed,
+and only when the tokens match. Deferred tabs, and every tab of a run whose agent wrote no list, are
+picked up again. The agent never edits the state itself.
 
 Several pieces come from [k8s_test_analyzer](https://github.com/zylxjtu/k8s_test_analyzer):
 
@@ -80,7 +91,7 @@ Several pieces come from [k8s_test_analyzer](https://github.com/zylxjtu/k8s_test
 Run it locally:
 
 ```bash
-python3 .github/scripts/collect_sigwin_failures.py --out /tmp/sigwin --state /dev/null
+python3 .github/scripts/collect_sigwin_failures.py --out /tmp/sigwin --memory-dir "$(mktemp -d)"
 python3 -m unittest discover -s tests
 ```
 
@@ -132,8 +143,9 @@ gh aw audit <run-id>            # Detailed report for one run
 1. **Preview.** Run triage manually a few times. Check the staged previews in each run summary.
 2. **Go live with triage.**
    - Remove `staged: true` from `sigwin-ci-triage.md`, run `gh aw compile`, and commit both files.
-   - Delete the `memory/default` branch. Staged runs still update repo memory, so without this the
-     failures they already processed would never be filed.
+   - Delete the `memory/sigwin-ci-triage` branch. Staged runs still update repo memory, so without this
+     the failures they already processed would never be filed:
+     `gh api -X DELETE repos/zylxjtu/sigwindows-ci-triage/git/refs/heads/memory/sigwin-ci-triage`
 3. **Enable fixes.** Do the same for `sigwin-ci-fix.md`. At first, add `ready-for-fix` only to
    high-confidence diagnoses.
 

@@ -48,7 +48,7 @@ flowchart LR
 | Priorities | [`.github/sigwin-priorities.json`](../.github/sigwin-priorities.json) | Priority-1 tabs (master-branch jobs) |
 | Fix workflow | [`.github/workflows/sigwin-ci-fix.md`](../.github/workflows/sigwin-ci-fix.md) | Hands an approved issue to the Copilot coding agent |
 | Incident store | GitHub issues labeled `sigwin-ci` | One issue per root cause, with `sigwin-sig:` signature tokens |
-| State | gh-aw repo memory, `memory/default` branch | `last_triaged.json`: tab to last triaged build ID |
+| State | gh-aw repo memory, `memory/sigwin-ci-triage` branch | `last_triaged.json` (tab to last triaged build ID), `pending_state.json`, and `reported_tabs.json` |
 
 ## Triage run
 
@@ -59,7 +59,7 @@ Within one GitHub Actions run, in this order:
    latest finished build, passing tabs first, then failing ones by priority, with JUnit passed, failed, and total
    counts. It runs outside the agent firewall and takes about 10 seconds for the whole dashboard.
 3. **Agent** reads the evidence, investigates further where needed, and emits issues, comments, and labels as safe
-   outputs. It then writes `last_triaged.json` for the tabs it reported.
+   outputs. It then creates `reported_tabs.json`, listing the tabs it reported.
 4. A separate **safe-outputs job** performs the GitHub writes. The **repo-memory job** pushes the state.
 
 ### Collector
@@ -110,9 +110,15 @@ Clusters sort by priority, then widest impact.
 - Permanent gaps (404, oversized files, unparsable JUnit, failure cap reached) go to `missing` and
   `truncated_failures`, and do not block the build.
 - A malformed state file is ignored with a note, so it can't fail every run.
+- The agent never edits the state. The collector saves the state it proposes in `pending_state.json` with a per-run
+  token, and the agent lists the tabs it reported in `reported_tabs.json` with the same token. At the start of the
+  next run, the collector marks only those tabs as triaged. The token matters because repo-memory pushes never
+  delete files, so a list from an older run can linger. Deferred tabs, and all tabs of a run whose agent wrote no
+  list, are retried.
 
 **Outputs:** `manifest.json`, `tabs/{TAB}.json`, `tabs/{TAB}.failures.txt`, `tabs/{TAB}.build-log.txt`,
-`local_issues.json`, `upstream_issues.json`, and `next_state.json`.
+`local_issues.json`, and `upstream_issues.json` in the evidence folder; `last_triaged.json` and
+`pending_state.json` in repo memory.
 
 ### Agent
 

@@ -124,6 +124,32 @@ class StateTest(unittest.TestCase):
             self.assertEqual(collector.load_state(path)[0], {})
 
 
+class ApplyReportedTest(unittest.TestCase):
+    def apply(self, pending=None, reported=None, state=None):
+        with tempfile.TemporaryDirectory() as d:
+            if pending is not None:
+                pathlib.Path(d, collector.PENDING_FILE).write_text(json.dumps(pending))
+            if reported is not None:
+                pathlib.Path(d, collector.REPORTED_FILE).write_text(json.dumps(reported))
+            return collector.apply_reported(state or {"a": "100", "b": "100"}, d)
+
+    PENDING = {"token": "run-2", "state": {"a": "105", "b": "106", "c": "107"}}
+
+    def test_matching_token_applies_only_reported_tabs(self):
+        state, applied, _ = self.apply(self.PENDING, {"token": "run-2", "tabs": ["a", "c"]})
+        self.assertEqual(state, {"a": "105", "b": "100", "c": "107"})
+        self.assertEqual(applied, ["a", "c"])
+
+    def test_stale_or_missing_list_applies_nothing(self):
+        for reported in ({"token": "run-1", "tabs": ["a", "b", "c"]}, None):
+            state, applied, _ = self.apply(self.PENDING, reported)
+            self.assertEqual((state, applied), ({"a": "100", "b": "100"}, []))
+
+    def test_never_moves_a_tab_backwards(self):
+        state, applied, _ = self.apply(self.PENDING, {"token": "run-2", "tabs": ["a"]}, {"a": "200"})
+        self.assertEqual((state, applied), ({"a": "200"}, []))
+
+
 class PriorityTest(unittest.TestCase):
     @staticmethod
     def tab(name, priority, sig):
