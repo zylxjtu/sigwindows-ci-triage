@@ -14,13 +14,18 @@
 - [x] **Add the `GH_AW_AGENT_TOKEN` secret** (fine-grained token for this repo and the four forks; see the README).
       Once triage is live, this turns on automatic draft PRs for high-confidence `fix-candidate` issues and the
       `sigwin-ci-base` sync.
-- [x] **Add Copilot setup steps to `zylxjtu/kubernetes`.** `copilot-setup-steps.yml` on `master` installs the Go
-      version from `sigwin-ci-base`.
-- [ ] **Check that the Copilot coding agent can build and unit-test Kubernetes** within its 59-minute session limit,
-      using a hand-filed `ready-for-fix` issue for one `windows-unit-master` failure.
-- [ ] **Watch the first automatic fix end to end.** Assignment by temporary ID, the label gate, and the
-      `sigwin-ci-base` sync are verified in gh-aw's code and in tests, not yet in a live run. Check the first draft PR
-      targets `sigwin-ci-base` and contains only the fix.
+- [x] **Add Copilot setup steps to `zylxjtu/kubernetes`.** `copilot-setup-steps.yml` lives on `copilot-setup`, the
+      fork's default branch (upstream plus that one file), and installs the Go version from `sigwin-ci-base`.
+      `master` stays identical to upstream.
+- [x] **Check that the Copilot coding agent can build and unit-test Kubernetes.** The hand-filed issue #1 for one
+      `windows-unit-master` failure produced zylxjtu/kubernetes#1 in an 8-minute agent session: one test file
+      changed, the targeted Linux test and `GOOS=windows go vet` pass. The fix is not yet run on Windows.
+- [ ] **Watch the first automatic fix end to end.** The fork sync, base branch, custom instructions, and coding agent
+      worked in the manual run on issue #1. Assignment by temporary ID and the label gate are verified only in
+      gh-aw's code and in tests.
+- [ ] **Upstream handoff checklist.** Before proposing a draft PR upstream: drop the agent's empty "Initial plan"
+      commit, remove the `Fixes #N` line the agent appends (it refers to this repo's issue), fill in the Kubernetes PR
+      template, and run the test on Windows or rely on the upstream Windows jobs.
 - [x] **Go live with the manual path.** Removed `staged: true` from `sigwin-ci-fix.md`.
 
 ## Future

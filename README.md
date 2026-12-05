@@ -152,9 +152,11 @@ to the Copilot coding agent, which works for up to 59 minutes and opens a draft 
    ```
 
 2. Before enabling fixes, check that the Copilot coding agent can build in each fork it will use. The agent reads
-   `.github/workflows/copilot-setup-steps.yml` from the fork's default branch. `zylxjtu/kubernetes` has one that
-   installs the Go version pinned in `sigwin-ci-base`'s `.go-version`, because the fork's `master` is not kept in
-   sync. `setup-go` sets `GOTOOLCHAIN=local`, so a stale Go version would fail the build.
+   `.github/workflows/copilot-setup-steps.yml` from the fork's default branch. In `zylxjtu/kubernetes`, the default
+   branch is `copilot-setup`: upstream plus that one file. `master` stays identical to upstream, so GitHub's
+   "Sync fork" works on it. The setup installs the Go version pinned in `sigwin-ci-base`'s `.go-version`, because
+   `copilot-setup` is not kept in sync, and `setup-go` sets `GOTOOLCHAIN=local`, so a stale Go version would fail
+   the build.
 
 ## Operating
 
