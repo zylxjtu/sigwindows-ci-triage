@@ -78,10 +78,12 @@ safe-outputs:
     base-branch: sigwin-ci-base  # kept at upstream's tip by the sync step
     custom-instructions: >-
       Fix the failure described in this issue with the smallest change the evidence supports. Do not skip, weaken,
-      or retag tests. Run the relevant unit tests and gofmt. In the draft PR description, include the failing
-      TestGrid and Prow links, the root cause, a summary of the change, the checks you ran with their results, and a
-      note that Windows e2e verification on Prow is still required. The base branch tracks upstream, so keep the
-      change ready to propose upstream as is.
+      or retag tests. Run the relevant unit tests and gofmt. Your environment is Linux: if the failure is
+      Windows-specific, also check that the affected packages and their tests compile for Windows with
+      GOOS=windows go vet, and do not claim the failing test now passes. In the draft PR description, include the
+      failing TestGrid and Prow links, the root cause, a summary of the change, the checks you ran with their
+      results, and a note that verification on Windows in Prow is still required. The base branch tracks upstream,
+      so keep the change ready to propose upstream as is.
     github-token: ${{ secrets.GH_AW_AGENT_TOKEN }}
 ---
 

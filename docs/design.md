@@ -165,7 +165,9 @@ gets no assignment.
 
 **Instructions.** gh-aw passes only the configured `custom-instructions` to the coding agent: the smallest change the
 evidence supports, no skipped, weakened, or re-tagged tests, unit tests and `gofmt`, and a PR description with the
-evidence, the checks run, and a note that Windows e2e verification on Prow is still needed.
+evidence, the checks run, and a note that verification on Windows in Prow is still needed. The agent runs on Linux, so
+for Windows-specific failures it also checks that the affected packages and tests compile with `GOOS=windows go vet`
+and must not claim the failing test passes.
 
 ## Design decisions
 
@@ -244,8 +246,8 @@ that don't exist. Its gcsweb scraping, whole-build downloads, and vector indexin
 
 ## Rollout
 
-Both workflows start in staged mode, which previews writes without making them. See the
-[README](../README.md#rollout) for the steps from preview to live.
+Both workflows started in staged mode, which previews writes without making them. The manual fix path is now live;
+triage is still staged. See the [README](../README.md#rollout) for the steps from preview to live.
 
 ## Limitations and future work
 

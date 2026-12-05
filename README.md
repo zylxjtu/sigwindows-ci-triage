@@ -10,8 +10,9 @@ is adapted from the [CI Doctor](https://github.com/githubnext/agentics/blob/main
 sample. See [docs/design.md](docs/design.md) for the design and the reasoning behind it, and [TODO.md](TODO.md) for
 remaining and planned work.
 
-> **Status:** both workflows run in **staged mode**. They only preview issues, comments, labels,
-> and agent assignments in the run summary. Nothing is written to GitHub.
+> **Status:** triage runs in **staged mode**. It only previews issues, comments, labels, and agent
+> assignments in the run summary. The manual fix path is live: adding `ready-for-fix` to an issue assigns
+> the Copilot coding agent, which opens a draft PR in the matching fork.
 
 ## How it works
 
@@ -128,7 +129,9 @@ to the Copilot coding agent, which works for up to 59 minutes and opens a draft 
   upstream code while the forks' default branches stay untouched. The sync is skipped while the workflow is staged.
 - **Instructions:** the fix rules are in the workflow's `custom-instructions`: the smallest change the evidence
   supports, no skipped or weakened tests, unit tests and `gofmt`, and a PR description with evidence, checks run,
-  and a note that Windows e2e verification on Prow is still required.
+  and a note that verification on Windows in Prow is still required. The coding agent runs on Linux, so for
+  Windows-specific failures it also cross-checks with `GOOS=windows go vet` and must not claim the failing test
+  passes.
 - **Off switch:** without the `GH_AW_AGENT_TOKEN` secret, no fork is synced and nothing is assigned; triage still
   files issues.
 
@@ -139,7 +142,7 @@ to the Copilot coding agent, which works for up to 59 minutes and opens a draft 
    | Secret | Used by | PAT permissions |
    |---|---|---|
    | `COPILOT_GITHUB_TOKEN` | Both workflows (model access) | Account permission **Copilot Requests: Read**. [Prefilled form](https://github.com/settings/personal-access-tokens/new?name=COPILOT_GITHUB_TOKEN&description=GitHub+Agentic+Workflows+-+Copilot+engine+authentication&user_copilot_requests=read). |
-   | `GH_AW_AGENT_TOKEN` | Both workflows (coding agent assignment and the `sigwin-ci-base` sync) | Repository access to this repo and the four forks. Metadata **read**. Actions, contents, issues, and pull requests **read and write**. |
+   | `GH_AW_AGENT_TOKEN` | Both workflows (coding agent assignment and the `sigwin-ci-base` sync) | Repository access to this repo and the four forks. Metadata **read**. Actions, contents, issues, pull requests, and workflows **read and write**. Workflows is needed because the sync moves `sigwin-ci-base` onto upstream commits that change `.github/workflows` in some forks. |
 
    Each command prompts for the token without echoing it:
 
@@ -148,9 +151,10 @@ to the Copilot coding agent, which works for up to 59 minutes and opens a draft 
    gh secret set GH_AW_AGENT_TOKEN --repo zylxjtu/sigwindows-ci-triage
    ```
 
-2. Before enabling fixes, check that the Copilot coding agent can build in each fork it will use. If
-   Kubernetes needs a toolchain setup, add `.github/workflows/copilot-setup-steps.yml` to that fork's
-   default branch, where the coding agent reads it.
+2. Before enabling fixes, check that the Copilot coding agent can build in each fork it will use. The agent reads
+   `.github/workflows/copilot-setup-steps.yml` from the fork's default branch. `zylxjtu/kubernetes` has one that
+   installs the Go version pinned in `sigwin-ci-base`'s `.go-version`, because the fork's `master` is not kept in
+   sync. `setup-go` sets `GOTOOLCHAIN=local`, so a stale Go version would fail the build.
 
 ## Operating
 
@@ -164,15 +168,15 @@ gh aw audit <run-id>            # Detailed report for one run
 ### Rollout
 
 1. **Preview.** Run triage manually a few times. Check the staged previews in each run summary.
-2. **Go live with triage.**
-   - Remove `staged: true` from `sigwin-ci-triage.md`, run `gh aw compile`, and commit both files. If the
-     `GH_AW_AGENT_TOKEN` secret is set, this also turns on automatic fixes; leave it unset to start with issues
-     only.
+2. **Test the fix path by hand.** Add `GH_AW_AGENT_TOKEN`, and remove `staged: true` from `sigwin-ci-fix.md`.
+   File one issue for a single failure, then add `ready-for-fix`. Check that `sigwin-ci-base` was synced and the
+   draft PR targets it.
+3. **Go live with triage.**
+   - Remove `staged: true` from `sigwin-ci-triage.md`, run `gh aw compile`, and commit both files. With
+     `GH_AW_AGENT_TOKEN` set, this also turns on automatic fixes for high-confidence `fix-candidate` issues.
    - Delete the `memory/sigwin-ci-triage` branch. Staged runs still update repo memory, so without this
      the failures they already processed would never be filed:
      `gh api -X DELETE repos/zylxjtu/sigwindows-ci-triage/git/refs/heads/memory/sigwin-ci-triage`
-3. **Enable fixes.** Add `GH_AW_AGENT_TOKEN`, and remove `staged: true` from `sigwin-ci-fix.md` for the manual
-   `ready-for-fix` path.
 
 ### Changing a workflow
 

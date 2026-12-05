@@ -11,16 +11,17 @@
 
 ## Fix path
 
-- [ ] **Add the `GH_AW_AGENT_TOKEN` secret** (fine-grained token for this repo and the four forks; see the README).
+- [x] **Add the `GH_AW_AGENT_TOKEN` secret** (fine-grained token for this repo and the four forks; see the README).
       Once triage is live, this turns on automatic draft PRs for high-confidence `fix-candidate` issues and the
       `sigwin-ci-base` sync.
-- [ ] **Check that the Copilot coding agent can build and unit-test Kubernetes** within its 59-minute session limit.
-      Add `.github/workflows/copilot-setup-steps.yml` to the default branch of `zylxjtu/kubernetes` if it needs a
-      toolchain.
+- [x] **Add Copilot setup steps to `zylxjtu/kubernetes`.** `copilot-setup-steps.yml` on `master` installs the Go
+      version from `sigwin-ci-base`.
+- [ ] **Check that the Copilot coding agent can build and unit-test Kubernetes** within its 59-minute session limit,
+      using a hand-filed `ready-for-fix` issue for one `windows-unit-master` failure.
 - [ ] **Watch the first automatic fix end to end.** Assignment by temporary ID, the label gate, and the
       `sigwin-ci-base` sync are verified in gh-aw's code and in tests, not yet in a live run. Check the first draft PR
       targets `sigwin-ci-base` and contains only the fix.
-- [ ] **Go live with the manual path.** Remove `staged: true` from `sigwin-ci-fix.md`, recompile, and push.
+- [x] **Go live with the manual path.** Removed `staged: true` from `sigwin-ci-fix.md`.
 
 ## Future
 
@@ -42,3 +43,6 @@
 - [ ] **Cost and volume limits.** Consider `max-daily-ai-credits` and issue `expires` once usage is known.
 - [ ] **Deeper evidence.** Fetch Windows node logs (kubelet, containerd, HNS) when the error points at the node, and
       logs beyond the 256 KB build-log tail.
+- [ ] **Windows environment for the coding agent.** It runs on Ubuntu, so Windows-only tests can't run in its
+      session. GitHub supports Windows for the agent only on larger GitHub-hosted or self-hosted runners (set
+      `runs-on` in `copilot-setup-steps.yml`), and the agent's firewall doesn't work there.
