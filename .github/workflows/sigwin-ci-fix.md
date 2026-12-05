@@ -29,8 +29,9 @@ safe-outputs:
       - zylxjtu/cluster-api-provider-azure
     base-branch: sigwin-ci-base  # kept at upstream's tip by the sync step
     custom-instructions: >-
-      Fix the failure described in this issue with the smallest change the evidence supports. Do not skip, weaken,
-      or retag tests. Run the relevant unit tests and gofmt. Your environment is Linux: if the failure is
+      Fix the failure described in this issue with the smallest change the evidence supports. Do not add skips,
+      weaken assertions, or retag tests to hide a failure, and keep existing skips unless the fix requires changing
+      them. Run the relevant unit tests and gofmt. Your environment is Linux: if the failure is
       Windows-specific, also check that the affected packages and their tests compile for Windows with
       GOOS=windows go vet, and do not claim the failing test now passes. In the draft PR description, include the
       failing TestGrid and Prow links, the root cause, a summary of the change, the checks you ran with their

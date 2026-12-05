@@ -26,6 +26,10 @@
 - [ ] **Upstream handoff checklist.** Before proposing a draft PR upstream: drop the agent's empty "Initial plan"
       commit, remove the `Fixes #N` line the agent appends (it refers to this repo's issue), fill in the Kubernetes PR
       template, and run the test on Windows or rely on the upstream Windows jobs.
+- [ ] **Setup steps for the other forks, when a fix first routes there.** Same layout as `zylxjtu/kubernetes`: a
+      `copilot-setup` default branch with `copilot-setup-steps.yml`. `cluster-api-provider-azure` first: `make test`
+      installs tools and envtest binaries that may not pass the agent's firewall. `test-infra` likely works with Go's
+      automatic toolchain download. `windows-testing` has no root Go module and probably needs none.
 - [x] **Go live with the manual path.** Removed `staged: true` from `sigwin-ci-fix.md`.
 
 ## Future

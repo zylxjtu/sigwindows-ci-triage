@@ -128,7 +128,8 @@ to the Copilot coding agent, which works for up to 59 minutes and opens a draft 
   branches from it (one `copilot/…` branch per issue) and targets its draft PR at it, so fixes start from current
   upstream code while the forks' default branches stay untouched. The sync is skipped while the workflow is staged.
 - **Instructions:** the fix rules are in the workflow's `custom-instructions`: the smallest change the evidence
-  supports, no skipped or weakened tests, unit tests and `gofmt`, and a PR description with evidence, checks run,
+  supports, no new skips or weakened assertions to hide a failure (existing skips stay unless the fix requires
+  changing them), unit tests and `gofmt`, and a PR description with evidence, checks run,
   and a note that verification on Windows in Prow is still required. The coding agent runs on Linux, so for
   Windows-specific failures it also cross-checks with `GOOS=windows go vet` and must not claim the failing test
   passes.
