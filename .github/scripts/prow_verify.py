@@ -37,7 +37,7 @@ PROW_VIEW = "https://prow.k8s.io/view/gs/"
 BASE_BRANCH = "sigwin-ci-base"
 VERIFY_PREFIX = "sigwin-verify/pr-"
 MAX_ROUNDS = 3
-MAX_OPEN = 3
+MAX_OPEN = 5
 ANY_FILES_LABEL = "verify-any-files"
 # Go files here are tools and scripts that CI runs, or code that isn't ours to change.
 GUARDED_PREFIXES = (".github/", "build/", "cluster/", "hack/", "third_party/", "vendor/")

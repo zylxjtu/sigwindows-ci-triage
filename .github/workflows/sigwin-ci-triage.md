@@ -78,7 +78,7 @@ safe-outputs:
     name: copilot
     target: "*"
     required-labels: [sigwin-ci, fix-candidate]  # gh-aw checks these on the live issue before assigning
-    max: 3
+    max: 5
     pull-request-repo: zylxjtu/kubernetes
     allowed-pull-request-repos:
       - zylxjtu/windows-testing
@@ -200,7 +200,7 @@ runbook URLs only when you need more than the collected excerpts.
      and is no longer a `fix-candidate`, say so at the top of the comment.
    - Never relabel an issue that has the `triage-pinned` label; a human has fixed its classification. You
      may still comment with new evidence, and say there if it suggests a different label.
-6. Automatic fixes: request a draft PR from the Copilot coding agent for up to 3 `fix-candidate` issues per run,
+6. Automatic fixes: request a draft PR from the Copilot coding agent for up to 5 `fix-candidate` issues per run,
    priority 1 first.
    - New issue: give it a `temporary_id` in `create_issue`, for example `aw_fix1`, and pass that ID as
      `issue_number` to `assign_to_agent`.

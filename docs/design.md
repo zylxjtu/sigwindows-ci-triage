@@ -40,7 +40,7 @@ flowchart LR
 |---|---|---|
 | 1. Collect | Daily at 15:07 UTC (7:07 AM PST, 8:07 AM PDT), before the agent | Evidence files for each tab whose latest finished build failed and is untriaged |
 | 2. Triage | Copilot agent in the gh-aw sandbox | One issue per new root cause, or a comment on an existing one, labeled `fix-candidate`, `infra-flake`, or `needs-human` |
-| 3. Fix | Copilot coding agent, assigned by the triage run for up to 3 high-confidence `fix-candidate` issues, or by the fix workflow when a human adds `ready-for-fix` | Draft PR in the fork of the owning repository, based on current upstream |
+| 3. Fix | Copilot coding agent, assigned by the triage run for up to 5 high-confidence `fix-candidate` issues, or by the fix workflow when a human adds `ready-for-fix` | Draft PR in the fork of the owning repository, based on current upstream |
 | 4. Verify | `prow_verify.py` from a workflow in the fork, started just before Copilot is assigned, watching while Copilot or Prow works | One quiet upstream draft PR per fix, the matching Windows presubmits, and `@copilot` feedback until they pass or 3 rounds are used |
 | 5. Submit | Human | Reviews the verified change, rewrites the commit message, and marks the upstream draft ready |
 
@@ -152,7 +152,7 @@ Clusters sort by priority, then widest impact.
 
 ### Fix
 
-**Automatic.** In the same run, the triage agent assigns up to 3 `fix-candidate` issues to the Copilot coding agent,
+**Automatic.** In the same run, the triage agent assigns up to 5 `fix-candidate` issues to the Copilot coding agent,
 priority 1 first, through gh-aw's `assign-to-agent`. A new issue is referenced by the temporary ID it got in
 `create_issue`; gh-aw resolves it once the issue exists. gh-aw itself enforces the gate: it reads the live issue and
 assigns only if it carries both `sigwin-ci` and `fix-candidate`. The collector reports which issues already have
@@ -206,7 +206,7 @@ The schedule stays as a last resort.
 | `passed` | No target or new failure | Label `prow-verified`; comment on the issue; `github-actions[bot]` mentions the owner on the fork PR. A later round removes the label first. |
 | `fixing` | Target or new failures, round < 3 | `@copilot` comment with excerpts; Copilot's next push starts the next round. A session that ends without new code, or no change within 3 hours, hands over to a human. |
 | `needs-human` | The change touches files other than Go source (unless the fork owner added `verify-any-files`), round 3 fails, a job fails twice without test results, results stay unreadable for 2 hours, or Copilot stops changing the code | Label `needs-human`; `github-actions[bot]` mentions the owner on the fork PR; the upstream draft stays open |
-| `queued` | 3 verification drafts already open upstream, counting those opened earlier in the same run | Retried each run without new comments |
+| `queued` | 5 verification drafts already open upstream, counting those opened earlier in the same run | Retried each run without new comments |
 | `no-issue`, `no-presubmit`, `upstream-closed` | The PR has no linked issue, no tab has a presubmit, or a human closed the draft | Stop |
 
 Results are judged only when every JUnit file of the failed jobs and the periodic build could be read; otherwise the
@@ -309,9 +309,9 @@ that don't exist. Its gcsweb scraping, whole-build downloads, and vector indexin
 - Logs, JUnit text, artifacts, and issue bodies are untrusted data. The prompt and runbook say so, and the agent sees
   excerpts rather than raw logs.
 - Each run is capped at 500 AI credits and 45 minutes.
-- Draft PRs are automatic only for high-confidence `fix-candidate` issues, at most 3 per run, only in the four forks,
+- Draft PRs are automatic only for high-confidence `fix-candidate` issues, at most 5 per run, only in the four forks,
   and only while gh-aw confirms the labels. Upstream, automation opens only draft PRs on hold with no reviewers, at
-  most 3 at a time, and comments only `/test`. A human marks every upstream PR ready. Nothing merges automatically.
+  most 5 at a time, and comments only `/test`. A human marks every upstream PR ready. Nothing merges automatically.
 - The upstream verification token is a classic PAT acting as the fork owner. It is a secret of the fork's
   `sigwin-upstream` environment, which only the `copilot-setup` branch may use, so workflows written on Copilot's
   branches can't read it even if their runs are approved. Only the verification script uses it, from a workflow that

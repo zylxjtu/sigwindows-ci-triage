@@ -23,7 +23,7 @@ remaining and planned work.
 | Step | Trigger | What happens |
 |---|---|---|
 | Triage ([`sigwin-ci-triage.md`](.github/workflows/sigwin-ci-triage.md)) | Daily at 15:07 UTC (7:07 AM PST, 8:07 AM PDT), or manual. GitHub often starts scheduled runs hours late. | A deterministic collector step gathers evidence for each tab whose latest finished build failed (see [Evidence collector](#evidence-collector)). Copilot starts from that evidence, digs deeper into Prow/GCS artifacts and Kubernetes source when needed, and opens one `sigwin-ci` issue per new root cause or comments on an existing one. It labels each issue `fix-candidate`, `infra-flake`, or `needs-human`. |
-| Automatic fix | Same triage run | For up to 3 high-confidence `fix-candidate` issues per run, assigns the Copilot coding agent, which opens a draft PR in the fork of the owning repository: `zylxjtu/kubernetes`, `windows-testing`, `test-infra`, or `cluster-api-provider-azure`. See [Automatic fixes](#automatic-fixes). |
+| Automatic fix | Same triage run | For up to 5 high-confidence `fix-candidate` issues per run, assigns the Copilot coding agent, which opens a draft PR in the fork of the owning repository: `zylxjtu/kubernetes`, `windows-testing`, `test-infra`, or `cluster-api-provider-azure`. See [Automatic fixes](#automatic-fixes). |
 | Manual fix ([`sigwin-ci-fix.md`](.github/workflows/sigwin-ci-fix.md)) | You add `ready-for-fix` | For any other issue you want fixed, for example a reviewed `needs-human` issue or one you filed yourself: assigns the coding agent the same way. |
 | Upstream verification ([`prow_verify.py`](.github/scripts/prow_verify.py)) | Started by the triage or fix workflow just before it assigns Copilot, or manual; then keeps watching | For `zylxjtu/kubernetes` fixes: runs the matching SIG Windows Prow presubmits through one quiet upstream draft PR. A round passes when the issue's failures are fixed and nothing new fails; remaining failures go back to Copilot, up to 3 rounds. See [Upstream verification](#upstream-verification). |
 | Submit | You | Review the verified change, rewrite the commit message, and mark the upstream draft ready for review. See the [example](#example-one-failure-end-to-end). |
@@ -183,7 +183,7 @@ A `fix-candidate` label means a product bug, test bug, or CI/job config problem 
 supported repository, confirmed by reading the cited source. In the same run, the triage agent assigns such an issue
 to the Copilot coding agent, which works for up to 59 minutes and opens a draft PR in the matching fork:
 
-- **Gate:** gh-aw assigns only issues that carry both `sigwin-ci` and `fix-candidate` at assignment time, at most 3
+- **Gate:** gh-aw assigns only issues that carry both `sigwin-ci` and `fix-candidate` at assignment time, at most 5
   per run, and only to the four forks. An issue already assigned to Copilot is never assigned again.
 - **Fresh base:** before the agent runs, [`sync_fork_bases.py`](.github/scripts/sync_fork_bases.py) points a
   `sigwin-ci-base` branch in each fork at the tip of upstream's default branch, fast-forward only. The coding agent
@@ -282,7 +282,7 @@ the fork, and GitHub delays frequent schedules on quiet repositories by hours (t
 minutes. Copilot learns of failures through the `@copilot` comment.
 
 The state of each PR is a hidden marker in the last status comment on the fork PR, written as the fork owner. At most
-3 verification drafts are open upstream at once. Without the `SIGWIN_UPSTREAM_TOKEN` secret the workflow only reads
+5 verification drafts are open upstream at once. Without the `SIGWIN_UPSTREAM_TOKEN` secret the workflow only reads
 and logs what it would write. After `needs-human` or a closed draft, verification stops for that PR until you run it by hand with
 `reset` (see [Operating](#operating)). To submit a verified fix, follow step 6 of the
 [example](#example-one-failure-end-to-end).
@@ -468,8 +468,8 @@ PR labels, on Copilot's PRs in `zylxjtu/kubernetes`:
 - Failures are not fixed by skipping or weakening tests. The one exception is a Windows-only skip of a test that
   exercises a Linux-only mechanism (such as pod cgroup limits), with a precedent skip cited; without a precedent,
   a skip-only fix goes to a human. Infra and flaky failures get labels, not PRs.
-- Draft PRs are opened automatically only for high-confidence `fix-candidate` issues, at most 3 per run, and only
-  in your forks. Upstream, automation opens only draft PRs on hold that request no reviewers, at most 3 at a time,
+- Draft PRs are opened automatically only for high-confidence `fix-candidate` issues, at most 5 per run, and only
+  in your forks. Upstream, automation opens only draft PRs on hold that request no reviewers, at most 5 at a time,
   and posts only `/test` there. A human rewrites the commit message and marks every upstream PR ready. Nothing is
   merged automatically.
 - Code Copilot writes is never run by our workflows. `prow_verify.py` reads it through the API and copies it into
