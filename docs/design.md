@@ -246,7 +246,8 @@ upstream-fix detection and could deadlock (two drafts each waiting on the other)
 [AI guidance](https://github.com/kubernetes/community/blob/master/contributors/guide/contributing.md#ai-guidance)
 requires disclosing AI help in the PR description, forbids AI co-author trailers and AI-written commit messages,
 and asks authors to verify AI changes before reviewers see them. The squashed commit is authored by the fork owner
-with a fixed placeholder message, the draft description carries the disclosure, and the draft stays on hold. Prow's
+with a message filled from a fixed template with facts only (failing tests, changed files, TestGrid tabs), never
+Copilot's words; the draft description carries the disclosure, and the draft stays on hold. Prow's
 blunderbuss requests two reviewers even on drafts, but skips any PR whose description has a `/cc` or `/uncc` line,
 so the draft includes `/uncc` and nobody is pinged until the author removes it and marks the PR ready.
 

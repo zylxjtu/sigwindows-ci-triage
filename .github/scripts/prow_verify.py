@@ -77,6 +77,7 @@ WAITING_PHASES = {"pushed", "testing", "fixing", "reviewing", "addressing-review
 PR_WAIT_SLACK = datetime.timedelta(minutes=2)
 MAX_DETAILED = 8
 MAX_COMMENT = 60000
+MAX_SUBJECT = 72
 DONE_STATES = {"success", "failure", "error"}
 STOP_PHASES = {"needs-human", "upstream-closed"}
 MARKER_RE = re.compile(r"<!-- sigwin-verify (\{.*?\}) -->", re.S)
@@ -342,6 +343,37 @@ def periodic_failures(tabs, dashboard):
     return failures, errors, notes
 
 
+def commit_message(fork, n, files, tabs, dashboard, targets):
+    """The upstream draft's commit message, filled in from facts only: the issue's failing tests, the changed files,
+    and the TestGrid tabs. Kubernetes doesn't accept AI-written commit messages, and Copilot's are AI-written, so the
+    author rewrites this one before review."""
+    names = [t.get("test") or t.get("name", "") for t in targets]
+    go_tests = [x for x in names if x.startswith("Test") and " " not in x]
+    subject = ""
+    if go_tests and len(go_tests) == len(names):
+        subject = f"WIP: fix {', '.join(go_tests)} on Windows"
+        if len(subject) > MAX_SUBJECT and len(go_tests) > 1:
+            subject = f"WIP: fix {go_tests[0]} and {len(go_tests) - 1} more on Windows"
+    if not subject or len(subject) > MAX_SUBJECT:
+        dirs = sorted({os.path.dirname(f["filename"]) or "." for f in files})
+        subject = (f"WIP: {dirs[0]}: fix Windows CI failure" if len(dirs) == 1
+                   else f"WIP: fix Windows CI failures in {len(dirs)} packages")
+        if len(subject) > MAX_SUBJECT:
+            subject = "WIP: fix a SIG Windows CI failure"
+    lines = [subject, "", "Changes:"]
+    lines += [f"- {f['filename']} (+{f.get('additions', 0)} -{f.get('deletions', 0)})" for f in files[:20]]
+    if len(files) > 20:
+        lines.append(f"- and {len(files) - 20} more files")
+    if targets:
+        lines += ["", "Failing tests:", *(f"- {display(t).replace('`', '')}" for t in targets[:10])]
+        if len(targets) > 10:
+            lines.append(f"- and {len(targets) - 10} more")
+    lines += ["", *(f"Failing in: https://testgrid.k8s.io/{dashboard}#{t}" for t in tabs),
+              f"Fix under development: {fork}#{n}", "",
+              "Template message from the SIG Windows verification script; rewrite it before review."]
+    return "\n".join(lines)
+
+
 def upstream_body(fork, pr, issue_repo, issue, tabs, dashboard):
     tab_links = ", ".join(f"[{t}](https://testgrid.k8s.io/{dashboard}#{t})" for t in tabs)
     return "\n".join([
@@ -593,6 +625,16 @@ class Verifier:
 
     # --- actions -----------------------------------------------------------------------------------------
 
+    def target_names(self, issue, tabs):
+        """The issue's failing tests in the latest periodic build, for the commit message; empty if unreadable."""
+        try:
+            failures, _, _ = periodic_failures(tabs, self.dashboard)
+        except Exception as e:  # the message only falls back to the changed packages
+            self.log(f"couldn't read the issue's failing tests for the commit message: {e}")
+            return []
+        sigs = issue_signatures(issue.get("body"))
+        return dedupe([t for f in failures if f.get("signature") in sigs for _, t in failing_tests(f)])
+
     def ask_copilot(self, pr, text):
         """Start a follow-up Copilot session on the PR's branch with the pinned model.
 
@@ -677,13 +719,8 @@ class Verifier:
             return self.wait(f"#{n}: waiting for Copilot to address the review")
         return self.promote(pr, {**state, "open_review": state.get("review_comments", [])})
 
-    def squash(self, pr, tree, base):
-        """One commit with the PR's tree on top of its merge base with sigwin-ci-base, pushed to the verify branch.
-
-        The message is a fixed placeholder: Kubernetes doesn't accept AI-written commit messages or AI co-author
-        trailers, and the author writes the real message before review."""
-        message = (f"WIP: verify a SIG Windows CI fix ({self.fork}#{pr['number']})\n\n"
-                   "Placeholder message for CI verification. Replace it before asking for review.")
+    def squash(self, pr, tree, base, message):
+        """One commit with the PR's tree on top of its merge base with sigwin-ci-base, pushed to the verify branch."""
         sha = self.gh.write("POST", f"/repos/{self.fork}/git/commits",
                             {"message": message, "tree": tree, "parents": [base]}, fake={"sha": "dry-run"})["sha"]
         ref = f"heads/{VERIFY_PREFIX}{pr['number']}"
@@ -766,7 +803,8 @@ class Verifier:
                                    f"Waiting to verify: {MAX_OPEN} verification drafts are already open upstream.")
         self.unlabel(pr, "prow-verified")
         self.unlabel(pr, "needs-human")
-        squash = self.squash(pr, tree, compare["merge_base_commit"]["sha"])
+        message = commit_message(self.fork, n, files, tabs, self.dashboard, self.target_names(issue, tabs))
+        squash = self.squash(pr, tree, compare["merge_base_commit"]["sha"], message)
         created = not upstream
         title = fix_title(pr["title"]) or f"Fix SIG Windows CI failures in {', '.join(tabs)}"
         if created:

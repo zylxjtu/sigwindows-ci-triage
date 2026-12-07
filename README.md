@@ -84,7 +84,7 @@ flowchart LR
 | Repository | `zylxjtu/kubernetes` | `kubernetes/kubernetes` |
 | From → into | `copilot/<fix>` → `sigwin-ci-base` | `zylxjtu:sigwin-verify/pr-N` → `master` |
 | Title | Copilot's title with `[fork] ` in front | Copilot's title |
-| Commits | Copilot's: "Initial plan" plus one or more per round | One squashed commit, authored by you, with a placeholder message |
+| Commits | Copilot's: "Initial plan" plus one or more per round | One squashed commit, authored by you, with a template message built from facts |
 | Purpose | Where Copilot works, Copilot code review comments, and verification reports | Runs Prow, which only tests upstream PRs; becomes the PR you submit |
 
 PR 2 is the upstream PR you would open anyway, opened early as a draft so the Windows CI result arrives before you
@@ -238,9 +238,13 @@ For each open Copilot PR in `zylxjtu/kubernetes` that targets `sigwin-ci-base`:
    - **No review:** if the request is refused or no review arrives within 30 minutes, the round goes to Prow and the
      pass comment says so.
 2. **Squash.** It commits the PR's tree as one commit on its merge base with `sigwin-ci-base` and force-pushes it to
-   `sigwin-verify/pr-N`. The message is a fixed placeholder, and the commit has no Copilot co-author trailer:
+   `sigwin-verify/pr-N`. The commit has no Copilot co-author trailer, and its message isn't Copilot's:
    Kubernetes' [AI guidance](https://github.com/kubernetes/community/blob/master/contributors/guide/contributing.md#ai-guidance)
-   allows neither AI co-authors nor AI-written commit messages.
+   allows neither AI co-authors nor AI-written commit messages. The script fills a fixed template with facts
+   instead: the issue's failing tests (matched by signature in the latest periodic build), the changed files with
+   their line counts, the TestGrid tabs, and the fork PR. For PR #2 the subject would be
+   `WIP: fix TestRetryPendingAllocationsInfeasibleMetric on Windows`. When the test names can't be read, or don't fit
+   in 72 characters, the subject names the changed package instead.
 3. **Draft.** It opens one draft PR from that branch in `kubernetes/kubernetes`, or reuses it in later rounds. The
    draft takes the fork PR's title as Copilot wrote it, and the fork PR gets `[fork] ` in front; both are set again
    each round, because Copilot may retitle its PR. The description has `/hold`, `/uncc` (Prow's reviewer assignment skips descriptions with `/cc` or `/uncc`, so no
@@ -352,7 +356,7 @@ zylxjtu/kubernetes#2 and the upstream draft kubernetes/kubernetes#144755.
 6. **You submit PR 2.**
    1. Close PR 1, so the automation leaves `sigwin-verify/pr-1` alone.
    2. Review PR 2's diff. Kubernetes expects you to understand and be able to explain every line.
-   3. Rewrite the placeholder commit message:
+   3. Rewrite the template commit message in your own words:
 
       ```bash
       git fetch https://github.com/zylxjtu/kubernetes sigwin-verify/pr-1

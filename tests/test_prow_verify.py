@@ -121,8 +121,10 @@ class FakeNotifier:
 
 def verifier(fake, notifier=None, review_rounds=0):
     # Code review is off unless a test turns it on, so the Prow tests start their round right away.
-    return pv.Verifier(fake, FORK, ISSUES, {"windows-unit-master": [JOB]}, "sig-windows-signal", UPSTREAM,
-                       log=lambda *_: None, sleep=lambda *_: None, notifier=notifier, review_rounds=review_rounds)
+    v = pv.Verifier(fake, FORK, ISSUES, {"windows-unit-master": [JOB]}, "sig-windows-signal", UPSTREAM,
+                    log=lambda *_: None, sleep=lambda *_: None, notifier=notifier, review_rounds=review_rounds)
+    v.target_names = lambda issue, tabs: []  # reads TestGrid; tests of the message pass names directly
+    return v
 
 
 def at(text):
@@ -196,6 +198,29 @@ class HelpersTest(unittest.TestCase):
         self.assertFalse(pv.expecting_copilot([old], since, 15, now))
         self.assertFalse(pv.expecting_copilot([old], None, 30, now))
 
+    def test_commit_message_is_built_from_facts(self):
+        files = [{"filename": "pkg/kubelet/allocation/allocation_manager_test.go", "additions": 5, "deletions": 1}]
+        target = {"name": "allocation", "classname": "k8s.io/kubernetes/pkg/kubelet",
+                  "test": "TestRetryPendingAllocationsInfeasibleMetric"}
+        message = pv.commit_message(FORK, 2, files, ["windows-unit-master"], "sig-windows-signal", [target])
+        subject, _, body = message.partition("\n\n")
+        self.assertEqual(subject, "WIP: fix TestRetryPendingAllocationsInfeasibleMetric on Windows")
+        for line in ("- pkg/kubelet/allocation/allocation_manager_test.go (+5 -1)",
+                     "- TestRetryPendingAllocationsInfeasibleMetric (pkg/kubelet/allocation)",
+                     "Failing in: https://testgrid.k8s.io/sig-windows-signal#windows-unit-master",
+                     f"Fix under development: {FORK}#2", "rewrite it before review"):
+            self.assertIn(line, body)
+        # Long or non-Go test names fall back to the changed packages, and the subject stays short.
+        many = [{**target, "test": f"TestLongWindowsResizeName{i}"} for i in range(3)]
+        subject = pv.commit_message(FORK, 2, files, [], "d", many).splitlines()[0]
+        self.assertEqual(subject, "WIP: fix TestLongWindowsResizeName0 and 2 more on Windows")
+        e2e = [{"name": "[sig-windows] Pods should run", "classname": "Kubernetes e2e suite"}]
+        two = files + [{"filename": "test/e2e/windows/x.go"}]
+        self.assertEqual(pv.commit_message(FORK, 2, two, [], "d", e2e).splitlines()[0],
+                         "WIP: fix Windows CI failures in 2 packages")
+        for m in (message, pv.commit_message(FORK, 2, files, [], "d", many)):
+            self.assertLessEqual(len(m.splitlines()[0]), pv.MAX_SUBJECT)
+
     def test_titles_drop_copilot_and_fork_markers(self):
         for title in ("Fix it", "[WIP] Fix it", "[fork] Fix it", "[WIP] [fork] Fix it", "[fork][WIP]Fix it"):
             self.assertEqual(pv.fix_title(title), "Fix it")
@@ -213,6 +238,7 @@ class VerifierTest(unittest.TestCase):
         commit = next(b for m, p, b in fake.writes if p == f"/repos/{FORK}/git/commits")
         self.assertEqual((commit["tree"], commit["parents"]), (TREE, [BASE]))
         self.assertNotIn("Co-authored-by", commit["message"])
+        self.assertTrue(commit["message"].startswith("WIP: pkg/kubelet/allocation: fix Windows CI failure\n"))
         self.assertIn(("POST", f"/repos/{FORK}/git/refs", {"ref": f"refs/heads/{pv.VERIFY_PREFIX}1", "sha": "s" * 40}),
                       fake.writes)
         draft = next(b for m, p, b in fake.writes if p == f"/repos/{UPSTREAM}/pulls")

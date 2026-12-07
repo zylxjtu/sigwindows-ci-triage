@@ -25,7 +25,7 @@
       gh-aw's code and in tests.
 - [ ] **Upstream handoff checklist.** The verification draft already has one commit without the "Initial plan"
       commit or a `Fixes #N` line. Before marking it ready: close the fork PR, review the change, rewrite the
-      placeholder commit message and title, remove the `/uncc` line from the description, comment `/hold cancel`, and
+      template commit message and title, remove the `/uncc` line from the description, comment `/hold cancel`, and
       fill in the rest of the Kubernetes PR template. See the README's example.
 - [ ] **Setup steps for the other forks, when a fix first routes there.** Same layout as `zylxjtu/kubernetes`: a
       `copilot-setup` default branch with `copilot-setup-steps.yml`. `cluster-api-provider-azure` first: `make test`
