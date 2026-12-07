@@ -188,7 +188,7 @@ demand. It is a deterministic state machine per fork PR; Copilot only writes fix
 | `testing` | `/test` posted on a new or updated draft | Poll the presubmit statuses on the squashed commit; a status counts only if updated after the request |
 | `passed` | No target or new failure | Label `prow-verified`; comment on the issue. A later round removes the label first. |
 | `fixing` | Target or new failures, round < 3 | `@copilot` comment with excerpts; Copilot's next push starts the next round. A session that ends without new code, or no change within 3 hours, hands over to a human. |
-| `needs-human` | Round 3 fails, a job fails twice without test results, results stay unreadable for 2 hours, or Copilot stops changing the code | Label `needs-human`; the upstream draft stays open |
+| `needs-human` | The change touches files other than Go source (unless the fork owner added `verify-any-files`), round 3 fails, a job fails twice without test results, results stay unreadable for 2 hours, or Copilot stops changing the code | Label `needs-human`; the upstream draft stays open |
 | `queued` | 3 verification drafts already open upstream, counting those opened earlier in the same run | Retried each run without new comments |
 | `no-issue`, `no-presubmit`, `upstream-closed` | The PR has no linked issue, no tab has a presubmit, or a human closed the draft | Stop |
 
@@ -285,8 +285,11 @@ that don't exist. Its gcsweb scraping, whole-build downloads, and vector indexin
 - Draft PRs are automatic only for high-confidence `fix-candidate` issues, at most 3 per run, only in the four forks,
   and only while gh-aw confirms the labels. Upstream, automation opens only draft PRs on hold with no reviewers, at
   most 3 at a time, and comments only `/test`. A human marks every upstream PR ready. Nothing merges automatically.
-- The upstream verification token is a classic PAT acting as the fork owner. Only the verification script uses it,
-  from a workflow that checks out this repository's code, which only the owner can change.
+- The upstream verification token is a classic PAT acting as the fork owner. It is a secret of the fork's
+  `sigwin-upstream` environment, which only the `copilot-setup` branch may use, so workflows written on Copilot's
+  branches can't read it even if their runs are approved. Only the verification script uses it, from a workflow that
+  checks out this repository's code, which only the owner can change. The script never builds or runs the fix; Prow
+  does, without the token. Fixes that change anything other than Go source go to a human before any `/test`.
 - Linux checks on GitHub runners don't verify Windows behavior. The Windows Prow presubmits on the verification
   drafts do.
 

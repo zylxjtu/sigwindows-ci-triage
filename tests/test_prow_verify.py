@@ -21,10 +21,12 @@ def marker_comment(state, login="me"):
 
 class FakeGitHub:
     def __init__(self, comments=(), busy=False, open_drafts=0, upstream=None, statuses=(), ref_exists=False,
-                 labels=(), upstream_head=None, run_created="2026-12-07T00:00:00Z"):
+                 labels=(), upstream_head=None, run_created="2026-12-07T00:00:00Z", files=None, events=()):
         self.comments, self.busy, self.open = list(comments), busy, open_drafts
         self.upstream, self.statuses, self.ref_exists = upstream, list(statuses), ref_exists
         self.labels, self.upstream_head, self.run_created = list(labels), upstream_head, run_created
+        self.files = files if files is not None else [{"filename": "pkg/kubelet/allocation/a_test.go"}]
+        self.events = list(events)
         self.writes = []
 
     def get(self, path):
@@ -40,7 +42,7 @@ class FakeGitHub:
         if path == f"/repos/{FORK}/git/commits/{HEAD}":
             return {"tree": {"sha": TREE}}
         if path.startswith(f"/repos/{FORK}/compare/"):
-            return {"merge_base_commit": {"sha": BASE}}
+            return {"merge_base_commit": {"sha": BASE}, "files": self.files}
         if path.startswith(f"/repos/{FORK}/git/ref/"):
             if not self.ref_exists:
                 raise pv.GitHubError("not found", 404)
@@ -54,6 +56,8 @@ class FakeGitHub:
         raise AssertionError(f"unexpected GET {path}")
 
     def get_all(self, path):
+        if path == f"/repos/{FORK}/issues/1/events":
+            return self.events
         assert path == f"/repos/{FORK}/issues/1/comments", path
         return self.comments
 
@@ -126,6 +130,11 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual(fixed, [])
         split, fixed = pv.classify([], periodic, {"aaaaaaaaaaaa"})
         self.assertEqual([f["name"] for f in fixed], ["allocation"])
+
+    def test_only_plain_go_source_outside_tool_dirs_is_verifiable(self):
+        files = [{"filename": "pkg/kubelet/a_test.go"}, {"filename": "hack/lib/util.go"},
+                 {"filename": ".github/workflows/x.yml"}, {"filename": "pkg/x.go", "previous_filename": "build/x.sh"}]
+        self.assertEqual(pv.unverifiable_files(files), ["hack/lib/util.go", ".github/workflows/x.yml", "build/x.sh"])
 
     def test_jobs_cover_mapped_tabs_and_report_the_rest(self):
         tabs = pv.issue_tabs(ISSUE_BODY + " https://testgrid.k8s.io/sig-windows-signal#capz-windows-master-hyperv")
@@ -280,6 +289,21 @@ class VerifierTest(unittest.TestCase):
         with mock.patch.object(pv.urllib.request, "urlopen", side_effect=TimeoutError("timed out")):
             with self.assertRaises(pv.GitHubError):
                 pv.GitHub("t").get("/user")
+
+
+    def test_non_go_change_goes_to_a_human_unless_the_owner_allows_it(self):
+        workflow = [{"filename": ".github/workflows/oops.yml"}]
+        fake = FakeGitHub(files=workflow)
+        verifier(fake).handle(PR)
+        self.assertEqual(fake.state()["phase"], "needs-human")
+        self.assertFalse(any(p.startswith(f"/repos/{UPSTREAM}/") or p.endswith("/git/commits") for _, p, _ in fake.writes))
+        labeled = lambda login: {"event": "labeled", "label": {"name": pv.ANY_FILES_LABEL}, "actor": {"login": login}}
+        fake = FakeGitHub(files=workflow, labels=[pv.ANY_FILES_LABEL], events=[labeled("mallory")])
+        verifier(fake).handle(PR)
+        self.assertEqual(fake.state()["phase"], "needs-human")
+        fake = FakeGitHub(files=workflow, labels=[pv.ANY_FILES_LABEL], events=[labeled("me")])
+        verifier(fake).handle(PR)
+        self.assertEqual(fake.state()["phase"], "testing")
 
 
 if __name__ == "__main__":

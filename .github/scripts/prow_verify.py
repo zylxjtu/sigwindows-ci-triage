@@ -36,6 +36,10 @@ BASE_BRANCH = "sigwin-ci-base"
 VERIFY_PREFIX = "sigwin-verify/pr-"
 MAX_ROUNDS = 3
 MAX_OPEN = 3
+ANY_FILES_LABEL = "verify-any-files"
+# Go files here are tools and scripts that CI runs, or code that isn't ours to change.
+GUARDED_PREFIXES = (".github/", "build/", "cluster/", "hack/", "third_party/", "vendor/")
+MAX_COMPARE_FILES = 300  # the compare API lists at most this many files
 RETEST_LIMIT = 1
 STUCK_HOURS = 6
 READ_GRACE_HOURS = 2
@@ -182,6 +186,16 @@ def job_results(statuses, requested):
         done = s and s["state"] in DONE_STATES and s["updated_at"] >= since
         out[job] = s if done else None
     return out
+
+
+def unverifiable_files(files):
+    """Changed files that aren't plain Go source: anything else could run arbitrary code in CI."""
+    risky = []
+    for f in files:
+        for path in (f.get("filename"), f.get("previous_filename")):
+            if path and (not path.endswith(".go") or path.startswith(GUARDED_PREFIXES)) and path not in risky:
+                risky.append(path)
+    return risky
 
 
 def test_key(f):
@@ -379,6 +393,14 @@ class Verifier:
                 return self.gh.get(f"/repos/{self.issue_repo}/issues/{node['number']}")
         return None
 
+    def owner_allowed_any_files(self, pr):
+        """True if the fork owner, not anyone else, added the label that lifts the file guard."""
+        if ANY_FILES_LABEL not in {l["name"] for l in pr.get("labels") or []}:
+            return False
+        events = self.gh.get_all(f"/repos/{self.fork}/issues/{pr['number']}/events")
+        added = [e for e in events if e.get("event") == "labeled" and (e.get("label") or {}).get("name") == ANY_FILES_LABEL]
+        return bool(added) and (added[-1].get("actor") or {}).get("login") == self.owner
+
     def upstream_pr(self, branch):
         head = urllib.parse.quote(f"{self.owner}:{branch}", safe="")
         prs = self.gh.get(f"/repos/{self.upstream}/pulls?state=all&head={head}&per_page=5")
@@ -408,13 +430,11 @@ class Verifier:
 
     # --- actions -----------------------------------------------------------------------------------------
 
-    def squash(self, pr, tree):
+    def squash(self, pr, tree, base):
         """One commit with the PR's tree on top of its merge base with sigwin-ci-base, pushed to the verify branch.
 
         The message is a fixed placeholder: Kubernetes doesn't accept AI-written commit messages or AI co-author
         trailers, and the author writes the real message before review."""
-        head = pr["head"]["sha"]
-        base = self.gh.get(f"/repos/{self.fork}/compare/{BASE_BRANCH}...{head}")["merge_base_commit"]["sha"]
         message = (f"WIP: verify a SIG Windows CI fix ({self.fork}#{pr['number']})\n\n"
                    "Placeholder message for CI verification. Replace it before asking for review.")
         sha = self.gh.write("POST", f"/repos/{self.fork}/git/commits",
@@ -457,6 +477,18 @@ class Verifier:
         rnd = state.get("round", 0)
         if rnd >= MAX_ROUNDS:
             return self.give_up(pr, state, issue["number"], f"All {MAX_ROUNDS} verification rounds are used.")
+        compare = self.gh.get(f"/repos/{self.fork}/compare/{BASE_BRANCH}...{head}")
+        files = compare.get("files") or []
+        risky = unverifiable_files(files)
+        if len(files) >= MAX_COMPARE_FILES:
+            risky.append(f"(at least {MAX_COMPARE_FILES} files changed; the list is incomplete)")
+        if risky and not self.owner_allowed_any_files(pr):
+            shown = ", ".join(f"`{f}`" for f in risky[:10]) + (" and more" if len(risky) > 10 else "")
+            return self.give_up(pr, {**state, "head": head, "tree": tree}, issue["number"],
+                                f"This change touches files other than Go source ({shown}), which could run "
+                                "arbitrary code in CI. Review the diff; to verify it anyway, add the "
+                                f"`{ANY_FILES_LABEL}` label and run the verify workflow by hand for this PR with "
+                                "reset.")
         branch = f"{VERIFY_PREFIX}{n}"
         upstream = self.upstream_pr(branch)
         if upstream and upstream["state"] == "closed":
@@ -471,7 +503,8 @@ class Verifier:
             return self.post_state(n, {**state, "phase": "queued", "queued_head": head},
                                    f"Waiting to verify: {MAX_OPEN} verification drafts are already open upstream.")
         self.unlabel(pr, "prow-verified")
-        squash = self.squash(pr, tree)
+        self.unlabel(pr, "needs-human")
+        squash = self.squash(pr, tree, compare["merge_base_commit"]["sha"])
         created = not upstream
         if created:
             title = f"WIP: verify a SIG Windows CI fix for {', '.join(tabs)}"

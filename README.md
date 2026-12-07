@@ -144,6 +144,11 @@ The coding agent runs on Linux, so it can't run the Windows jobs that failed. A 
 [`prow_verify.py`](.github/scripts/prow_verify.py) after each Copilot session, every 20 minutes, or on demand. For
 each open Copilot PR in `zylxjtu/kubernetes` that targets `sigwin-ci-base`:
 
+0. **Guard.** If the PR changes anything other than Go source, or Go files under `.github/`, `build/`, `cluster/`,
+   `hack/`, `third_party/`, or `vendor/`, it goes to a human (`needs-human`) instead of upstream. Those files could
+   run arbitrary code in CI, and posting `/test` as an org member vouches for the change. To verify such a PR anyway,
+   review the diff, add the `verify-any-files` label yourself (the label counts only when the fork owner adds it),
+   and run the workflow by hand for that PR with `reset`.
 1. **Squash.** It commits the PR's tree as one commit on its merge base with `sigwin-ci-base` and force-pushes it to
    `sigwin-verify/pr-N`. The message is a fixed placeholder, and the commit has no Copilot co-author trailer:
    Kubernetes' [AI guidance](https://github.com/kubernetes/community/blob/master/contributors/guide/contributing.md#ai-guidance)
@@ -199,10 +204,13 @@ and logs what it would write. To submit a verified fix: review the change, rewri
 
    Upstream verification needs one more secret, in the fork. It must be a **classic** PAT with the `public_repo`
    scope, because fine-grained PATs can't open PRs or comment in repositories you don't own. It acts as you on every
-   public repository, so it is used only by the verification workflow's script:
+   public repository, so store it as a secret of the fork's `sigwin-upstream` environment, which only the
+   `copilot-setup` branch may use. Don't make it a repository secret, and don't put it in the `copilot` environment,
+   whose secrets go to the coding agent. Workflows from Copilot's branches can't read it, even when their runs are
+   approved. Add it under the fork's **Settings → Environments → sigwin-upstream → Add environment secret**, or:
 
    ```bash
-   gh secret set SIGWIN_UPSTREAM_TOKEN --repo zylxjtu/kubernetes
+   gh secret set SIGWIN_UPSTREAM_TOKEN --env sigwin-upstream --repo zylxjtu/kubernetes
    ```
 
 2. Before enabling fixes, check that the Copilot coding agent can build in each fork it will use. The agent reads
@@ -235,8 +243,8 @@ gh aw audit <run-id>            # Detailed report for one run
    - Delete the `memory/sigwin-ci-triage` branch. Staged runs still update repo memory, so without this
      the failures they already processed would never be filed:
      `gh api -X DELETE repos/zylxjtu/sigwindows-ci-triage/git/refs/heads/memory/sigwin-ci-triage`
-4. **Turn on upstream verification.** Add `SIGWIN_UPSTREAM_TOKEN` to the fork. Until then the verification workflow
-   runs in dry-run mode; its run summary shows what it would do.
+4. **Turn on upstream verification.** Add `SIGWIN_UPSTREAM_TOKEN` to the fork's `sigwin-upstream` environment.
+   Until then the verification workflow runs in dry-run mode; its run summary shows what it would do.
 
 ### Changing a workflow
 
@@ -261,6 +269,7 @@ or remove those three labels, only on issues labeled `sigwin-ci`, and never on i
 To keep your own classification, set the label you want and add `triage-pinned`.
 
 On fork PRs, upstream verification sets `prow-verified` when the presubmits pass and `needs-human` when it gives up.
+`verify-any-files`, added by you, lets it verify a PR that changes files other than Go source.
 
 ## Guardrails
 

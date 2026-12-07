@@ -36,6 +36,9 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # The token is an environment secret limited to copilot-setup, so workflows from Copilot's branches can't read
+    # it even if their runs are approved.
+    environment: sigwin-upstream
     steps:
       - uses: actions/checkout@v6
         with:
