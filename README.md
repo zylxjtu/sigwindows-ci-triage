@@ -233,6 +233,9 @@ For each open Copilot PR in `zylxjtu/kubernetes` that targets `sigwin-ci-base`:
    each round, because Copilot may retitle its PR. The description has `/hold`, `/uncc` (Prow's reviewer assignment skips descriptions with `/cc` or `/uncc`, so no
    reviewer is pinged), `/kind failing-test`, `/sig windows`, links to the TestGrid tabs, the fork PR, and the issue,
    and the AI disclosure the guidance requires. Draft PRs get no automatic presubmits in `kubernetes/kubernetes`.
+   Prow still adds the SIG and area labels that the OWNERS files of the changed directories list (for example
+   `sig/node` and `area/kubelet` for `pkg/kubelet`) on every push, with no exception for drafts, and those labels
+   can add the draft to SIG project boards. That's expected: the labels are correct for the final PR.
 3. **Test.** It finds the issue through the PR's closing reference (Copilot ends its description with `Fixes` and
    the issue) and comments `/test` for the presubmits that match the TestGrid tabs linked in the issue, such as
    `https://testgrid.k8s.io/sig-windows-signal#windows-unit-master`. Triage issues link every affected tab; an issue
