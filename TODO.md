@@ -36,13 +36,19 @@
 ## Upstream verification
 
 - [x] **Create the `sigwin-upstream` environment in `zylxjtu/kubernetes`**, limited to the `copilot-setup` branch.
-- [ ] **Add the `SIGWIN_UPSTREAM_TOKEN` secret to the `sigwin-upstream` environment** (not as a repository secret): a
-      classic PAT with `public_repo`. Until then the verification workflow runs in dry-run mode.
-- [ ] **Confirm the `workflow_run` trigger fires** when a Copilot session ends. It listens to the `Copilot cloud agent`
-      dynamic workflow, which GitHub doesn't document as a trigger source. If it doesn't fire, a running watcher still
-      picks up the session within 5 minutes; otherwise start the workflow by hand.
-- [ ] **Watch the first live round**: the draft has one commit, no reviewers are requested, only the mapped
-      presubmit runs, and the result lands on the fork PR.
+- [x] **Add the `SIGWIN_UPSTREAM_TOKEN` secret to the `sigwin-upstream` environment**: a classic PAT with
+      `public_repo`.
+- [x] **Watch the first live round** (Dec 7, issue #2): Copilot's fix (zylxjtu/kubernetes#2, one file, 8-minute
+      session) went to kubernetes/kubernetes#144755 as one commit authored by the owner, with no reviewers requested
+      and only `pull-kubernetes-unit-windows-master` run. The target test passed on Windows; the job's 5 other failures
+      also fail in the periodic build, so round 1 passed. The watcher reported 2 minutes after Prow finished, and
+      `github-actions[bot]` mentioned the owner.
+- [ ] **Start verification without the session-ended trigger (option A).** The `workflow_run` trigger fires when a
+      Copilot session ends, but GitHub holds the run (`action_required`) because Copilot triggered it, and the
+      approval API refuses non-fork runs. Plan: the fix and triage workflows start the watcher with
+      `GH_AW_AGENT_TOKEN` when they assign Copilot; the script waits up to 30 minutes for Copilot's PR to appear; a
+      watcher exits at once if another is running; remove the `workflow_run` trigger. Until then, start the wrapper
+      by hand after Copilot's first session.
 - [ ] **Verify fixes in the other forks** through `windows-testing` and `cluster-api-provider-azure` presubmits, with
       their own tab mapping.
 
