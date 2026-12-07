@@ -1,0 +1,286 @@
+import importlib.util
+import json
+import pathlib
+import unittest
+from unittest import mock
+
+SCRIPT = pathlib.Path(__file__).resolve().parents[1] / ".github" / "scripts" / "prow_verify.py"
+spec = importlib.util.spec_from_file_location("prow_verify", SCRIPT)
+pv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pv)
+
+FORK, ISSUES, UPSTREAM = "me/kubernetes", "me/triage", "kubernetes/kubernetes"
+HEAD, TREE, BASE = "h" * 40, "t" * 40, "b" * 40
+JOB = "pull-kubernetes-unit-windows-master"
+ISSUE_BODY = "Failing: https://testgrid.k8s.io/sig-windows-signal#windows-unit-master\n\nSignatures: sigwin-sig:aaaaaaaaaaaa"
+
+
+def marker_comment(state, login="me"):
+    return {"user": {"login": login}, "body": f"status\n\n{pv.render_marker(state)}"}
+
+
+class FakeGitHub:
+    def __init__(self, comments=(), busy=False, open_drafts=0, upstream=None, statuses=(), ref_exists=False,
+                 labels=(), upstream_head=None, run_created="2026-12-07T00:00:00Z"):
+        self.comments, self.busy, self.open = list(comments), busy, open_drafts
+        self.upstream, self.statuses, self.ref_exists = upstream, list(statuses), ref_exists
+        self.labels, self.upstream_head, self.run_created = list(labels), upstream_head, run_created
+        self.writes = []
+
+    def get(self, path):
+        if path == f"/repos/{FORK}/pulls/1":
+            return {**PR, "state": "open", "labels": [{"name": l} for l in self.labels]}
+        if path == f"/repos/{UPSTREAM}/pulls/99":
+            return {"head": {"sha": self.upstream_head or "s" * 40}}
+        if "/actions/runs?" in path:
+            status = "in_progress" if self.busy else "completed"
+            return {"workflow_runs": [{"status": status, "created_at": self.run_created}]}
+        if path == f"/repos/{ISSUES}/issues/7":
+            return {"number": 7, "body": ISSUE_BODY}
+        if path == f"/repos/{FORK}/git/commits/{HEAD}":
+            return {"tree": {"sha": TREE}}
+        if path.startswith(f"/repos/{FORK}/compare/"):
+            return {"merge_base_commit": {"sha": BASE}}
+        if path.startswith(f"/repos/{FORK}/git/ref/"):
+            if not self.ref_exists:
+                raise pv.GitHubError("not found", 404)
+            return {}
+        if path.startswith(f"/repos/{UPSTREAM}/pulls?"):
+            return [self.upstream] if self.upstream else []
+        if path.startswith("/search/issues"):
+            return {"total_count": self.open}
+        if path.startswith(f"/repos/{UPSTREAM}/commits/"):
+            return {"statuses": self.statuses}
+        raise AssertionError(f"unexpected GET {path}")
+
+    def get_all(self, path):
+        assert path == f"/repos/{FORK}/issues/1/comments", path
+        return self.comments
+
+    def graphql(self, query, **variables):
+        nodes = [{"number": 7, "repository": {"nameWithOwner": ISSUES}}]
+        return {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": nodes}}}}
+
+    def write(self, method, path, body=None, fake=None):
+        self.writes.append((method, path, body))
+        if path.endswith("/git/commits"):
+            return {"sha": "s" * 40}
+        if path == f"/repos/{UPSTREAM}/pulls":
+            return {"number": 99, "html_url": "https://github.com/kubernetes/kubernetes/pull/99"}
+        if path.startswith(f"/repos/{UPSTREAM}/issues/"):
+            return {"created_at": "2026-12-07T01:00:00Z"}
+        return {}
+
+    def posted(self, path):
+        return [b["body"] for m, p, b in self.writes if m == "POST" and p == path]
+
+    def state(self):
+        return json.loads(pv.MARKER_RE.search(self.posted(f"/repos/{FORK}/issues/1/comments")[-1]).group(1))
+
+
+PR = {"number": 1, "title": "Fix it", "head": {"sha": HEAD, "ref": "copilot/fix", "repo": {"full_name": FORK}}}
+TESTING = {"phase": "testing", "round": 1, "head": HEAD, "tree": TREE, "squash": "s" * 40, "upstream": 99,
+           "upstream_url": "https://github.com/kubernetes/kubernetes/pull/99", "issue": 7,
+           "tabs": ["windows-unit-master"], "jobs": {JOB: ["windows-unit-master"]},
+           "requested": {JOB: "2026-12-07T01:00:00Z"}, "retests": {}}
+
+
+def verifier(fake):
+    return pv.Verifier(fake, FORK, ISSUES, {"windows-unit-master": [JOB]}, "sig-windows-signal", UPSTREAM,
+                       log=lambda *_: None, sleep=lambda *_: None)
+
+
+def at(text):
+    return mock.patch.object(pv, "utc_now", return_value=pv.parse_iso(text))
+
+
+NO_ERRORS = {"errors": [], "missing": []}
+
+
+def status(state, updated="2026-12-07T02:00:00Z"):
+    return {"context": JOB, "state": state, "updated_at": updated, "target_url": f"{pv.PROW_VIEW}bucket/pr-logs/x/1"}
+
+
+def failure(name, sig, classname="k8s.io/kubernetes/pkg/kubelet"):
+    return {"name": name, "classname": classname, "signature": sig, "excerpt": f"{name} failed", "text": ""}
+
+
+class HelpersTest(unittest.TestCase):
+    def test_marker_from_other_users_is_ignored(self):
+        comments = [marker_comment({"round": 1}), marker_comment({"round": 3}, login="mallory")]
+        self.assertEqual(pv.parse_marker(comments, "me"), {"round": 1})
+
+    def test_final_status_older_than_the_request_is_pending(self):
+        requested = {JOB: "2026-12-07T01:00:00Z"}
+        self.assertIsNone(pv.job_results([status("failure", "2026-12-06T23:00:00Z")], requested)[JOB])
+        self.assertIsNone(pv.job_results([status("pending")], requested)[JOB])
+        self.assertEqual(pv.job_results([status("success")], requested)[JOB]["state"], "success")
+
+    def test_classify_splits_target_new_and_pre_existing(self):
+        periodic = [failure("allocation", "aaaaaaaaaaaa"), failure("kubelet", "bbbbbbbbbbbb")]
+        # The target still fails with different text, so its signature changed; it matches by test identity.
+        pr = [failure("allocation", "cccccccccccc"), failure("kubelet", "dddddddddddd"), failure("cache", "eeeeeeeeeeee")]
+        split, fixed = pv.classify(pr, periodic, {"aaaaaaaaaaaa"})
+        self.assertEqual([[f["name"] for f in split[k]] for k in ("target", "pre-existing", "new")],
+                         [["allocation"], ["kubelet"], ["cache"]])
+        self.assertEqual(fixed, [])
+        split, fixed = pv.classify([], periodic, {"aaaaaaaaaaaa"})
+        self.assertEqual([f["name"] for f in fixed], ["allocation"])
+
+    def test_jobs_cover_mapped_tabs_and_report_the_rest(self):
+        tabs = pv.issue_tabs(ISSUE_BODY + " https://testgrid.k8s.io/sig-windows-signal#capz-windows-master-hyperv")
+        jobs, unmapped = pv.jobs_for_tabs(tabs, {"windows-unit-master": [JOB]})
+        self.assertEqual((jobs, unmapped), ({JOB: ["windows-unit-master"]}, ["capz-windows-master-hyperv"]))
+
+
+class VerifierTest(unittest.TestCase):
+    def test_new_pr_gets_one_squashed_commit_and_a_quiet_upstream_draft(self):
+        fake = FakeGitHub()
+        verifier(fake).handle(PR)
+        commit = next(b for m, p, b in fake.writes if p == f"/repos/{FORK}/git/commits")
+        self.assertEqual((commit["tree"], commit["parents"]), (TREE, [BASE]))
+        self.assertNotIn("Co-authored-by", commit["message"])
+        self.assertIn(("POST", f"/repos/{FORK}/git/refs", {"ref": f"refs/heads/{pv.VERIFY_PREFIX}1", "sha": "s" * 40}),
+                      fake.writes)
+        draft = next(b for m, p, b in fake.writes if p == f"/repos/{UPSTREAM}/pulls")
+        self.assertTrue(draft["draft"])
+        self.assertEqual(draft["head"], f"me:{pv.VERIFY_PREFIX}1")
+        for line in ("/uncc", "/hold", "assistance of generative AI"):
+            self.assertIn(line, draft["body"])
+        self.assertEqual(fake.posted(f"/repos/{UPSTREAM}/issues/99/comments"), [f"/test {JOB}"])
+        self.assertEqual((fake.state()["phase"], fake.state()["round"]), ("testing", 1))
+
+    def test_busy_copilot_and_full_upstream_queue_wait(self):
+        fake = FakeGitHub(busy=True)
+        self.assertIn("Copilot is working", verifier(fake).handle(PR))
+        self.assertEqual(fake.writes, [])
+        fake = FakeGitHub(open_drafts=pv.MAX_OPEN)
+        verifier(fake).handle(PR)
+        self.assertEqual(fake.state()["phase"], "queued")
+        self.assertFalse(any(p == f"/repos/{UPSTREAM}/pulls" for _, p, _ in fake.writes))
+        fake.comments = [marker_comment(fake.state())]
+        fake.writes = []
+        self.assertEqual(verifier(fake).handle(PR), "#1: queued")
+        self.assertEqual(fake.writes, [])
+
+    def test_pass_labels_the_pr_and_reports_on_the_issue(self):
+        fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("success")])
+        verifier(fake).handle(PR)
+        self.assertIn(("POST", f"/repos/{FORK}/issues/1/labels", {"labels": ["prow-verified"]}), fake.writes)
+        self.assertEqual(len(fake.posted(f"/repos/{ISSUES}/issues/7/comments")), 1)
+        self.assertEqual(fake.state()["phase"], "passed")
+
+    def test_target_still_failing_goes_back_to_copilot(self):
+        fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")])
+        periodic = [failure("allocation", "aaaaaaaaaaaa"), failure("kubelet", "bbbbbbbbbbbb")]
+        with mock.patch.object(pv, "presubmit_failures", return_value=([failure("allocation", "aaaaaaaaaaaa")],
+                                                                       {"errors": [], "missing": []})), \
+                mock.patch.object(pv, "periodic_failures", return_value=(periodic, [], [])):
+            verifier(fake).handle(PR)
+        body = fake.posted(f"/repos/{FORK}/issues/1/comments")[-1]
+        self.assertTrue(body.startswith("@copilot "))
+        self.assertIn("**Still failing**", body)
+        self.assertEqual(fake.state()["phase"], "fixing")
+
+    def test_only_pre_existing_failures_count_as_a_pass(self):
+        fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")])
+        periodic = [failure("allocation", "aaaaaaaaaaaa"), failure("kubelet", "bbbbbbbbbbbb")]
+        with mock.patch.object(pv, "presubmit_failures", return_value=([failure("kubelet", "bbbbbbbbbbbb")],
+                                                                       {"errors": [], "missing": []})), \
+                mock.patch.object(pv, "periodic_failures", return_value=(periodic, [], [])):
+            verifier(fake).handle(PR)
+        self.assertEqual(fake.state()["phase"], "passed")
+
+    def test_failure_on_the_last_round_needs_a_human(self):
+        state = {**TESTING, "round": pv.MAX_ROUNDS}
+        fake = FakeGitHub(comments=[marker_comment(state)], statuses=[status("failure")])
+        with mock.patch.object(pv, "presubmit_failures", return_value=([failure("cache", "eeeeeeeeeeee")],
+                                                                       {"errors": [], "missing": []})), \
+                mock.patch.object(pv, "periodic_failures", return_value=([], [], [])):
+            verifier(fake).handle(PR)
+        self.assertIn(("POST", f"/repos/{FORK}/issues/1/labels", {"labels": ["needs-human"]}), fake.writes)
+        self.assertEqual(fake.state()["phase"], "needs-human")
+        self.assertFalse(any(p == f"/repos/{UPSTREAM}/pulls" for _, p, _ in fake.writes))
+
+    def test_job_without_test_results_is_rerun_once(self):
+        fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")])
+        no_tests = mock.patch.object(pv, "presubmit_failures", return_value=([], {"errors": [], "missing": []}))
+        with no_tests:
+            verifier(fake).handle(PR)
+        self.assertEqual(fake.posted(f"/repos/{UPSTREAM}/issues/99/comments"), [f"/test {JOB}"])
+        state = fake.state()
+        self.assertEqual(state["retests"], {JOB: 1})
+        fake = FakeGitHub(comments=[marker_comment(state)], statuses=[status("failure", "2026-12-07T03:00:00Z")])
+        with no_tests:
+            verifier(fake).handle(PR)
+        self.assertEqual(fake.state()["phase"], "needs-human")
+
+    def test_new_head_with_the_same_tree_is_not_retested(self):
+        fake = FakeGitHub(comments=[marker_comment({**TESTING, "phase": "passed", "head": "o" * 40})])
+        verifier(fake).handle(PR)
+        self.assertEqual(fake.posted(f"/repos/{UPSTREAM}/issues/99/comments"), [])
+        self.assertEqual((fake.state()["phase"], fake.state()["head"]), ("passed", HEAD))
+
+
+    def test_reused_draft_gets_tests_only_after_it_shows_the_new_commit(self):
+        upstream = {"number": 99, "state": "open", "html_url": TESTING["upstream_url"]}
+        state = {**TESTING, "phase": "fixing", "head": "o" * 40, "tree": "u" * 40}
+        fake = FakeGitHub(comments=[marker_comment(state)], upstream=upstream, ref_exists=True, upstream_head="o" * 40)
+        verifier(fake).handle(PR)
+        self.assertIn(("PATCH", f"/repos/{FORK}/git/refs/heads/{pv.VERIFY_PREFIX}1", {"sha": "s" * 40, "force": True}),
+                      fake.writes)
+        self.assertEqual(fake.posted(f"/repos/{UPSTREAM}/issues/99/comments"), [])
+        self.assertEqual((fake.state()["phase"], fake.state()["round"]), ("pushed", 2))
+        fake = FakeGitHub(comments=[marker_comment(fake.state())])
+        verifier(fake).handle(PR)
+        self.assertEqual(fake.posted(f"/repos/{UPSTREAM}/issues/99/comments"), [f"/test {JOB}"])
+        self.assertEqual(fake.state()["phase"], "testing")
+
+    def test_unreadable_results_are_retried_before_anyone_is_told(self):
+        read_error = {"errors": ["JUnit junit_02.xml: HTTP 503"], "missing": []}
+        fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")])
+        with mock.patch.object(pv, "presubmit_failures", return_value=([failure("kubelet", "b" * 12)], read_error)):
+            with at("2026-12-07T03:00:00Z"):
+                self.assertIn("retrying", verifier(fake).handle(PR))
+            self.assertEqual(fake.writes, [])
+            with at("2026-12-07T05:00:00Z"):
+                verifier(fake).handle(PR)
+        self.assertEqual(fake.state()["phase"], "needs-human")
+        fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")])
+        with mock.patch.object(pv, "presubmit_failures", return_value=([failure("kubelet", "b" * 12)], NO_ERRORS)), \
+                mock.patch.object(pv, "periodic_failures", return_value=([], ["TestGrid summary: timed out"], [])), \
+                at("2026-12-07T03:00:00Z"):
+            self.assertIn("retrying", verifier(fake).handle(PR))
+        self.assertEqual(fake.writes, [])
+
+    def test_a_new_round_clears_the_verified_label(self):
+        state = {**TESTING, "phase": "passed", "head": "o" * 40, "tree": "u" * 40}
+        upstream = {"number": 99, "state": "open", "html_url": TESTING["upstream_url"]}
+        fake = FakeGitHub(comments=[marker_comment(state)], upstream=upstream, ref_exists=True, labels=["prow-verified"])
+        verifier(fake).handle(PR)
+        self.assertIn(("DELETE", f"/repos/{FORK}/issues/1/labels/prow-verified", None), fake.writes)
+
+    def test_copilot_session_without_new_code_hands_over(self):
+        state = {**TESTING, "phase": "fixing", "feedback_at": "2026-12-07T03:00:00Z"}
+        fake = FakeGitHub(comments=[marker_comment(state)], run_created="2026-12-07T02:00:00Z")
+        with at("2026-12-07T04:00:00Z"):
+            self.assertEqual(verifier(fake).handle(PR), "#1: waiting for Copilot")
+        fake = FakeGitHub(comments=[marker_comment(state)], run_created="2026-12-07T03:05:00Z")
+        verifier(fake).handle(PR)
+        self.assertEqual(fake.state()["phase"], "needs-human")
+
+    def test_drafts_opened_in_this_run_count_toward_the_limit(self):
+        fake = FakeGitHub(open_drafts=pv.MAX_OPEN - 1)
+        v = verifier(fake)
+        v.handle(PR)
+        self.assertEqual(fake.state()["phase"], "testing")
+        self.assertFalse(v.can_open_draft())
+
+    def test_network_errors_become_github_errors(self):
+        with mock.patch.object(pv.urllib.request, "urlopen", side_effect=TimeoutError("timed out")):
+            with self.assertRaises(pv.GitHubError):
+                pv.GitHub("t").get("/user")
+
+
+if __name__ == "__main__":
+    unittest.main()

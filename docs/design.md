@@ -24,13 +24,16 @@ flowchart LR
     F["Fix workflow<br/>(manual: ready-for-fix label)"]
   end
   CA["3. Copilot coding agent<br/>draft PR in a fork"]
-  UP["4. Human opens upstream PR<br/>Windows Prow presubmits verify"]
+  V["4. Upstream verification<br/>draft PR + /test, feedback to Copilot"]
+  UP["5. Human marks the<br/>upstream PR ready"]
   TG --> C --> A --> I
   M --> C
   A --> M
   A -- "high-confidence fix-candidate" --> CA
   I -- "human adds ready-for-fix" --> F --> CA
-  CA --> UP
+  CA --> V
+  V -- "failures, up to 3 rounds" --> CA
+  V -- "prow-verified" --> UP
 ```
 
 | Step | Runs | Output |
@@ -38,7 +41,8 @@ flowchart LR
 | 1. Collect | Daily at 15:07 UTC (7:07 AM PST, 8:07 AM PDT), before the agent | Evidence files for each tab whose latest finished build failed and is untriaged |
 | 2. Triage | Copilot agent in the gh-aw sandbox | One issue per new root cause, or a comment on an existing one, labeled `fix-candidate`, `infra-flake`, or `needs-human` |
 | 3. Fix | Copilot coding agent, assigned by the triage run for up to 3 high-confidence `fix-candidate` issues, or by the fix workflow when a human adds `ready-for-fix` | Draft PR in the fork of the owning repository, based on current upstream |
-| 4. Submit | Human | Reviews the draft PR and opens the upstream PR. Windows Prow jobs are the real verification. |
+| 4. Verify | `prow_verify.py` from a workflow in the fork, after each Copilot session and every 20 minutes | One quiet upstream draft PR per fix, the matching Windows presubmits, and `@copilot` feedback until they pass or 3 rounds are used |
+| 5. Submit | Human | Reviews the verified change, rewrites the commit message, and marks the upstream draft ready |
 
 ## Components
 
@@ -50,6 +54,7 @@ flowchart LR
 | Priorities | [`.github/sigwin-priorities.json`](../.github/sigwin-priorities.json) | Priority-1 tabs |
 | Fork sync | [`.github/scripts/sync_fork_bases.py`](../.github/scripts/sync_fork_bases.py) | Fast-forwards `sigwin-ci-base` in each fork to upstream before fixes are assigned |
 | Fix workflow | [`.github/workflows/sigwin-ci-fix.md`](../.github/workflows/sigwin-ci-fix.md) | Manual path: hands an issue labeled `ready-for-fix` to the Copilot coding agent |
+| Upstream verification | [`.github/scripts/prow_verify.py`](../.github/scripts/prow_verify.py), [`.github/sigwin-presubmits.json`](../.github/sigwin-presubmits.json), [`fork/.github/workflows/sigwin-prow-verify.yml`](../fork/.github/workflows/sigwin-prow-verify.yml) | Runs the Windows presubmits on fork PRs through upstream draft PRs and feeds failures back to Copilot |
 | Incident store | GitHub issues labeled `sigwin-ci` | One issue per root cause, with `sigwin-sig:` signature tokens |
 | State | gh-aw repo memory, `memory/sigwin-ci-triage` branch | `last_triaged.json` (tab to last triaged build ID), `pending_state.json`, and `reported_tabs.json` |
 
@@ -170,6 +175,40 @@ evidence, the checks run, and a note that verification on Windows in Prow is sti
 for Windows-specific failures it also checks that the affected packages and tests compile with `GOOS=windows go vet`
 and must not claim the failing test passes.
 
+### Upstream verification
+
+Prow runs Kubernetes presubmits only on PRs in the Kubernetes organizations, so verification goes through an upstream
+draft PR. A workflow in the fork runs `prow_verify.py` after each Copilot session (a `workflow_run` on the
+`Copilot cloud agent` dynamic workflow), every 20 minutes as a fallback (scheduled runs can start hours late), and on
+demand. It is a deterministic state machine per fork PR; Copilot only writes fixes.
+
+| Phase | Entered when | Next |
+|---|---|---|
+| `pushed` | New code on the fork PR: squashed onto `sigwin-verify/pr-N` and force-pushed to an existing draft, but GitHub doesn't show the new head within 60 seconds | Post `/test` once the draft's head is the squashed commit, because Prow tests whatever head it reads when it handles `/test` |
+| `testing` | `/test` posted on a new or updated draft | Poll the presubmit statuses on the squashed commit; a status counts only if updated after the request |
+| `passed` | No target or new failure | Label `prow-verified`; comment on the issue. A later round removes the label first. |
+| `fixing` | Target or new failures, round < 3 | `@copilot` comment with excerpts; Copilot's next push starts the next round. A session that ends without new code, or no change within 3 hours, hands over to a human. |
+| `needs-human` | Round 3 fails, a job fails twice without test results, results stay unreadable for 2 hours, or Copilot stops changing the code | Label `needs-human`; the upstream draft stays open |
+| `queued` | 3 verification drafts already open upstream, counting those opened earlier in the same run | Retried each run without new comments |
+| `no-issue`, `no-presubmit`, `upstream-closed` | The PR has no linked issue, no tab has a presubmit, or a human closed the draft | Stop |
+
+Results are judged only when every JUnit file of the failed jobs and the periodic build could be read; otherwise the
+run waits and retries, because partial results could pass a change whose target failure sits in an unread file.
+
+Each transition posts one comment on the fork PR with a hidden JSON marker; the next run reads the last marker
+written by the fork owner, so markers from other users are ignored. A new head whose tree hasn't changed keeps the
+previous result instead of starting a round. Failures are classified with the collector's code: a presubmit failure
+is a target when it carries one of the issue's `Signatures:` or is the same test, and pre-existing when the latest
+periodic build of the job's tabs also fails it.
+
+**Kubernetes rules.** The community's
+[AI guidance](https://github.com/kubernetes/community/blob/master/contributors/guide/contributing.md#ai-guidance)
+requires disclosing AI help in the PR description, forbids AI co-author trailers and AI-written commit messages,
+and asks authors to verify AI changes before reviewers see them. The squashed commit is authored by the fork owner
+with a fixed placeholder message, the draft description carries the disclosure, and the draft stays on hold. Prow's
+blunderbuss requests two reviewers even on drafts, but skips any PR whose description has a `/cc` or `/uncc` line,
+so the draft includes `/uncc` and nobody is pinged until the author removes it and marks the PR ready.
+
 ## Design decisions
 
 ### Deterministic collector, agent for judgment
@@ -231,6 +270,8 @@ that don't exist. Its gcsweb scraping, whole-build downloads, and vector indexin
 | Copilot automations | Private or internal repos only, and actions stay within one repo, so no PRs to forks |
 | OpenHands SDK | Would still need self-hosted scheduling, state, and publishing |
 | HolmesGPT, Sippy, Kubernetes Triage/Kettle | Heavy dependencies, or require BigQuery, Postgres, or Redis. Ideas borrowed only. |
+| Own Windows runner for verification | SIG Windows' unit script runs on a free `windows-2022` runner, reproduced the CI failure, and runs the full suite in 27 minutes. But the runner has 4 vCPUs instead of the CI VM's 8, a full-suite run failed `pkg/controller`, which CI doesn't, and node and cluster e2e jobs would each need their own setup. The Prow presubmits are the real environments. |
+| Presubmits on a non-draft upstream PR | Would start every always-run presubmit and request reviewers for unverified AI changes |
 
 ## Security and guardrails
 
@@ -242,8 +283,12 @@ that don't exist. Its gcsweb scraping, whole-build downloads, and vector indexin
   excerpts rather than raw logs.
 - Each run is capped at 500 AI credits and 45 minutes.
 - Draft PRs are automatic only for high-confidence `fix-candidate` issues, at most 3 per run, only in the four forks,
-  and only while gh-aw confirms the labels. Upstream PRs need a human. Nothing merges automatically.
-- Linux checks on GitHub runners don't verify Windows behavior. Windows Prow jobs on the upstream PR do.
+  and only while gh-aw confirms the labels. Upstream, automation opens only draft PRs on hold with no reviewers, at
+  most 3 at a time, and comments only `/test`. A human marks every upstream PR ready. Nothing merges automatically.
+- The upstream verification token is a classic PAT acting as the fork owner. Only the verification script uses it,
+  from a workflow that checks out this repository's code, which only the owner can change.
+- Linux checks on GitHub runners don't verify Windows behavior. The Windows Prow presubmits on the verification
+  drafts do.
 
 ## Rollout
 
@@ -260,6 +305,9 @@ The actionable list is in [TODO.md](../TODO.md).
 - **Coverage.** Only the latest finished build per tab is triaged, so a failure that recovers before the next run
   is never reported. Also 30 failed cases per build and a 256 KB log tail. The full
   failure text is kept, and gaps are reported in `missing` and `truncated_failures`.
-- **Fix capacity.** The Copilot coding agent has a 59-minute session limit. Whether it can build and unit-test
-  Kubernetes within that limit still needs to be checked on the fork.
-- **Outcome tracking.** Not implemented yet: following PR checks and recurrence after a fix merges.
+- **Fix capacity.** The Copilot coding agent has a 59-minute session limit. A Kubernetes unit-test fix took one
+  8-minute session.
+- **Verification coverage.** Only `kubernetes/kubernetes` fixes are verified upstream. No presubmit runs Windows
+  Server 2025 or Hyper-V, so those tabs map to the 2022 capz job or to a human. Each round takes a full presubmit
+  run (about 35 minutes for unit tests, longer for e2e).
+- **Outcome tracking.** Not implemented yet: recurrence after a fix merges.

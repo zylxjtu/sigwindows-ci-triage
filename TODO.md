@@ -4,8 +4,8 @@
 
 - [x] **Read the source before `fix-candidate`.** The collector links the cited source lines at the tested commit,
       and the agent must read them and quote them with a permalink; otherwise the issue is `needs-human`.
-- [ ] **Confirm the daily schedule fires.** Check for a `schedule` run after 15:07 UTC. If none appears, test with a
-      temporary every-5-minutes workflow, or open a GitHub support ticket.
+- [x] **Confirm the daily schedule fires.** It does, but late: the Dec 5 and Dec 6 runs started at 22:16 and 22:21
+      UTC instead of 15:07. GitHub delays scheduled runs under load.
 - [ ] **Go live with triage.** Delete the `memory/sigwin-ci-triage` branch, remove `staged: true` from
       `sigwin-ci-triage.md`, recompile, and push. Review the first real issues and their labels.
 
@@ -23,14 +23,25 @@
 - [ ] **Watch the first automatic fix end to end.** The fork sync, base branch, custom instructions, and coding agent
       worked in the manual run on issue #1. Assignment by temporary ID and the label gate are verified only in
       gh-aw's code and in tests.
-- [ ] **Upstream handoff checklist.** Before proposing a draft PR upstream: drop the agent's empty "Initial plan"
-      commit, remove the `Fixes #N` line the agent appends (it refers to this repo's issue), fill in the Kubernetes PR
-      template, and run the test on Windows or rely on the upstream Windows jobs.
+- [ ] **Upstream handoff checklist.** The verification draft already has one commit without the "Initial plan"
+      commit or a `Fixes #N` line. Before marking it ready: review the change, rewrite the placeholder commit message,
+      remove the `/uncc` line and `/hold`, and fill in the rest of the Kubernetes PR template.
 - [ ] **Setup steps for the other forks, when a fix first routes there.** Same layout as `zylxjtu/kubernetes`: a
       `copilot-setup` default branch with `copilot-setup-steps.yml`. `cluster-api-provider-azure` first: `make test`
       installs tools and envtest binaries that may not pass the agent's firewall. `test-infra` likely works with Go's
       automatic toolchain download. `windows-testing` has no root Go module and probably needs none.
 - [x] **Go live with the manual path.** Removed `staged: true` from `sigwin-ci-fix.md`.
+
+## Upstream verification
+
+- [ ] **Add the `SIGWIN_UPSTREAM_TOKEN` secret to `zylxjtu/kubernetes`**: a classic PAT with `public_repo`. Until
+      then the verification workflow runs in dry-run mode.
+- [ ] **Confirm the `workflow_run` trigger fires** when a Copilot session ends. It listens to the `Copilot cloud agent`
+      dynamic workflow, which GitHub doesn't document as a trigger source. The 20-minute schedule covers it if not.
+- [ ] **Watch the first live round**: the draft has one commit, no reviewers are requested, only the mapped
+      presubmit runs, and the result lands on the fork PR.
+- [ ] **Verify fixes in the other forks** through `windows-testing` and `cluster-api-provider-azure` presubmits, with
+      their own tab mapping.
 
 ## Future
 

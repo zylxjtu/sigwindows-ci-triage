@@ -1,0 +1,31 @@
+name: Copilot Setup Steps
+
+# Copilot runs this job before each coding-agent session and reads it only from the default branch.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/copilot-setup-steps.yml
+
+jobs:
+  copilot-setup-steps:  # Copilot requires this job name
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - name: Read the Go version from sigwin-ci-base
+        # The default branch only carries this file and is not kept in sync with upstream; sigwin-ci-base is.
+        run: |
+          if git fetch --depth=1 origin sigwin-ci-base; then
+            git show FETCH_HEAD:.go-version > "$RUNNER_TEMP/go-version"
+          else
+            cp .go-version "$RUNNER_TEMP/go-version"
+          fi
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: ${{ runner.temp }}/go-version
+          cache: false  # modules are vendored, and this repo's build cache is too large to be worth saving
+      - name: Show Go environment
+        run: go version && go env GOTOOLCHAIN GOFLAGS

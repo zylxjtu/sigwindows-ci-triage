@@ -1,0 +1,59 @@
+name: SIG Windows upstream verify
+
+# Verifies Copilot fix PRs in this fork with the upstream SIG Windows presubmits. The logic lives in
+# zylxjtu/sigwindows-ci-triage (.github/scripts/prow_verify.py); this workflow only runs it.
+on:
+  workflow_run:
+    workflows: ["Copilot cloud agent"]
+    types: [completed]
+  schedule:
+    - cron: "*/20 * * * *"
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Fork PR number; empty checks every open Copilot PR
+        required: false
+      reset:
+        description: Forget the PR's state and start again at round 1
+        type: boolean
+        default: false
+      dry_run:
+        description: Log writes instead of making them
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: sigwin-prow-verify
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: zylxjtu/sigwindows-ci-triage
+          path: triage
+      - name: Verify Copilot PRs upstream
+        env:
+          # Classic PAT with public_repo: opens drafts and comments upstream as the fork owner.
+          # Without it the script only reads and logs what it would write.
+          SIGWIN_UPSTREAM_TOKEN: ${{ secrets.SIGWIN_UPSTREAM_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          FORK: ${{ github.repository }}
+          PR: ${{ inputs.pr }}
+          RESET: ${{ inputs.reset }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          args=(--fork "$FORK")
+          if [ -n "$PR" ]; then args+=(--pr "$PR"); fi
+          if [ "$RESET" = "true" ]; then args+=(--reset); fi
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          python3 triage/.github/scripts/prow_verify.py "${args[@]}"

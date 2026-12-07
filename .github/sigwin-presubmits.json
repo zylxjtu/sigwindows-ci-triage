@@ -1,0 +1,10 @@
+{
+  "upstream": "kubernetes/kubernetes",
+  "tabs": {
+    "windows-unit-master": ["pull-kubernetes-unit-windows-master"],
+    "windows-e2e-node-master": ["pull-kubernetes-e2enode-windows"],
+    "capz-windows-master": ["pull-kubernetes-e2e-capz-windows"],
+    "capz-windows-master-2025": ["pull-kubernetes-e2e-capz-windows"],
+    "capz-windows-master-serial-slow": ["pull-kubernetes-e2e-capz-windows-serial-slow"]
+  }
+}

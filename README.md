@@ -21,7 +21,8 @@ remaining and planned work.
 | Triage ([`sigwin-ci-triage.md`](.github/workflows/sigwin-ci-triage.md)) | Daily at 15:07 UTC (7:07 AM PST, 8:07 AM PDT), or manual | A deterministic collector step gathers evidence for each tab whose latest finished build failed (see [Evidence collector](#evidence-collector)). Copilot starts from that evidence, digs deeper into Prow/GCS artifacts and Kubernetes source when needed, and opens one `sigwin-ci` issue per new root cause or comments on an existing one. It labels each issue `fix-candidate`, `infra-flake`, or `needs-human`. |
 | Automatic fix | Same triage run | For up to 3 high-confidence `fix-candidate` issues per run, assigns the Copilot coding agent, which opens a draft PR in the fork of the owning repository: `zylxjtu/kubernetes`, `windows-testing`, `test-infra`, or `cluster-api-provider-azure`. See [Automatic fixes](#automatic-fixes). |
 | Manual fix ([`sigwin-ci-fix.md`](.github/workflows/sigwin-ci-fix.md)) | You add `ready-for-fix` | For any other issue you want fixed, for example a reviewed `needs-human` issue: assigns the coding agent the same way. |
-| Submit | You | Review the draft PR and open the upstream PR from its branch. Windows Prow presubmits verify it. |
+| Upstream verification ([`prow_verify.py`](.github/scripts/prow_verify.py)) | Each Copilot session end, every 20 minutes, or manual | Runs the matching SIG Windows Prow presubmits on the fork PR through one quiet upstream draft PR, and sends remaining failures back to Copilot, up to 3 rounds. See [Upstream verification](#upstream-verification). |
+| Submit | You | Review the verified change, rewrite the commit message, and mark the upstream draft ready for review. |
 
 Investigation guidance shared by the workflows lives in
 [`.github/runbooks/sigwin-ci.md`](.github/runbooks/sigwin-ci.md).
@@ -136,6 +137,50 @@ to the Copilot coding agent, which works for up to 59 minutes and opens a draft 
 - **Off switch:** without the `GH_AW_AGENT_TOKEN` secret, no fork is synced and nothing is assigned; triage still
   files issues.
 
+## Upstream verification
+
+The coding agent runs on Linux, so it can't run the Windows jobs that failed. A workflow in the fork,
+[`sigwin-prow-verify.yml`](fork/.github/workflows/sigwin-prow-verify.yml), runs
+[`prow_verify.py`](.github/scripts/prow_verify.py) after each Copilot session, every 20 minutes, or on demand. For
+each open Copilot PR in `zylxjtu/kubernetes` that targets `sigwin-ci-base`:
+
+1. **Squash.** It commits the PR's tree as one commit on its merge base with `sigwin-ci-base` and force-pushes it to
+   `sigwin-verify/pr-N`. The message is a fixed placeholder, and the commit has no Copilot co-author trailer:
+   Kubernetes' [AI guidance](https://github.com/kubernetes/community/blob/master/contributors/guide/contributing.md#ai-guidance)
+   allows neither AI co-authors nor AI-written commit messages.
+2. **Draft.** It opens one draft PR from that branch in `kubernetes/kubernetes`, or reuses it in later rounds. The
+   description has `/hold`, `/uncc` (Prow's reviewer assignment skips descriptions with `/cc` or `/uncc`, so no
+   reviewer is pinged), `/kind failing-test`, `/sig windows`, links to the TestGrid tabs, the fork PR, and the issue,
+   and the AI disclosure the guidance requires. Draft PRs get no automatic presubmits in `kubernetes/kubernetes`.
+3. **Test.** It comments `/test` for the presubmits that match the issue's TestGrid tabs, from
+   [`sigwin-presubmits.json`](.github/sigwin-presubmits.json):
+
+   | Tab | Presubmit |
+   |---|---|
+   | `windows-unit-master` | `pull-kubernetes-unit-windows-master` |
+   | `windows-e2e-node-master` | `pull-kubernetes-e2enode-windows` |
+   | `capz-windows-master`, `capz-windows-master-2025` | `pull-kubernetes-e2e-capz-windows` (Windows Server 2022; no 2025 presubmit exists) |
+   | `capz-windows-master-serial-slow` | `pull-kubernetes-e2e-capz-windows-serial-slow` |
+
+   Tabs without a presubmit, such as Hyper-V, are left to a human.
+4. **Judge.** When the jobs finish, it reads their JUnit results from GCS and compares them with the latest periodic
+   build, using the collector's signatures. A failure is a *target* when it has one of the issue's signatures or is
+   the same test, *pre-existing* when it also fails in the periodic build, and *new* otherwise. The round passes when
+   no target or new failure remains.
+5. **Report.**
+   - **Pass:** the fork PR gets `prow-verified`, and the issue gets a comment. The upstream draft stays on hold for you.
+   - **Fail:** an `@copilot` comment on the fork PR lists the target and new failures with excerpts, and Copilot works
+     on the same branch. The next round starts when its session ends.
+   - **No test results:** a job that fails without failing tests is re-run once, then handed to a human. Results
+     that can't be read (GCS or TestGrid errors) are retried for 2 hours before anyone is told.
+   - **Round 3 fails, or Copilot stops changing the code:** the fork PR gets `needs-human`, and the upstream draft
+     stays open.
+
+The state of each PR is a hidden marker in the last status comment on the fork PR, written as the fork owner. At most
+3 verification drafts are open upstream at once. Without the `SIGWIN_UPSTREAM_TOKEN` secret the workflow only reads
+and logs what it would write. To submit a verified fix: review the change, rewrite the commit message, remove the
+`/uncc` line and `/hold`, and mark the draft ready for review; Prow then requests reviewers.
+
 ## Setup
 
 1. Create the required secrets. Use fine-grained PATs owned by your user account.
@@ -152,12 +197,22 @@ to the Copilot coding agent, which works for up to 59 minutes and opens a draft 
    gh secret set GH_AW_AGENT_TOKEN --repo zylxjtu/sigwindows-ci-triage
    ```
 
+   Upstream verification needs one more secret, in the fork. It must be a **classic** PAT with the `public_repo`
+   scope, because fine-grained PATs can't open PRs or comment in repositories you don't own. It acts as you on every
+   public repository, so it is used only by the verification workflow's script:
+
+   ```bash
+   gh secret set SIGWIN_UPSTREAM_TOKEN --repo zylxjtu/kubernetes
+   ```
+
 2. Before enabling fixes, check that the Copilot coding agent can build in each fork it will use. The agent reads
    `.github/workflows/copilot-setup-steps.yml` from the fork's default branch. In `zylxjtu/kubernetes`, the default
    branch is `copilot-setup`: upstream plus that one file. `master` stays identical to upstream, so GitHub's
    "Sync fork" works on it. The setup installs the Go version pinned in `sigwin-ci-base`'s `.go-version`, because
    `copilot-setup` is not kept in sync, and `setup-go` sets `GOTOOLCHAIN=local`, so a stale Go version would fail
    the build.
+3. The fork's workflows are versioned in [`fork/`](fork/) here. Copy changes to the `copilot-setup` branch of
+   `zylxjtu/kubernetes`: `copilot-setup-steps.yml` and `sigwin-prow-verify.yml`.
 
 ## Operating
 
@@ -180,6 +235,8 @@ gh aw audit <run-id>            # Detailed report for one run
    - Delete the `memory/sigwin-ci-triage` branch. Staged runs still update repo memory, so without this
      the failures they already processed would never be filed:
      `gh api -X DELETE repos/zylxjtu/sigwindows-ci-triage/git/refs/heads/memory/sigwin-ci-triage`
+4. **Turn on upstream verification.** Add `SIGWIN_UPSTREAM_TOKEN` to the fork. Until then the verification workflow
+   runs in dry-run mode; its run summary shows what it would do.
 
 ### Changing a workflow
 
@@ -203,6 +260,8 @@ evidence changes the classification, the agent swaps the label and explains why 
 or remove those three labels, only on issues labeled `sigwin-ci`, and never on issues labeled `triage-pinned`.
 To keep your own classification, set the label you want and add `triage-pinned`.
 
+On fork PRs, upstream verification sets `prow-verified` when the presubmits pass and `needs-human` when it gives up.
+
 ## Guardrails
 
 - The agent job is read-only. Network access is limited to GitHub, TestGrid, GCS, and Prow.
@@ -211,6 +270,8 @@ To keep your own classification, set the label you want and add `triage-pinned`.
 - Failures are not fixed by skipping or weakening tests. Infra and flaky failures get labels, not
   PRs.
 - Draft PRs are opened automatically only for high-confidence `fix-candidate` issues, at most 3 per run, and only
-  in your forks. A human reviews every draft PR and opens every upstream PR. Nothing is merged automatically.
-- Linux checks on GitHub runners don't verify Windows behavior. Windows Prow jobs on the upstream
-  PR do.
+  in your forks. Upstream, automation opens only draft PRs on hold that request no reviewers, at most 3 at a time,
+  and posts only `/test` there. A human rewrites the commit message and marks every upstream PR ready. Nothing is
+  merged automatically.
+- Linux checks on GitHub runners don't verify Windows behavior. The Windows Prow presubmits do, through the
+  upstream verification drafts.
