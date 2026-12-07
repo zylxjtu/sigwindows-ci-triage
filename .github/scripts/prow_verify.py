@@ -41,6 +41,10 @@ ANY_FILES_LABEL = "verify-any-files"
 GUARDED_PREFIXES = (".github/", "build/", "cluster/", "hack/", "third_party/", "vendor/")
 MAX_COMPARE_FILES = 300  # the compare API lists at most this many files
 FORK_TITLE_PREFIX = "[fork] "
+# Unit jobs report one JUnit case per package; its text names each failing test. Read it whole, so no name is lost.
+MAX_VERIFY_TEXT = 1 << 20
+FAIL_LINE_RE = re.compile(r"^\s*--- FAIL: (Test[^\s/]+)", re.M)
+OUTPUT_LINE_RE = re.compile(r"^\s*(?:=== (?:RUN|CONT|PAUSE|NAME)|--- (?:FAIL|PASS|SKIP)):?\s+(\S+)")
 TITLE_PREFIX_RE = re.compile(r"^(\s*\[(?:WIP|fork)\]\s*)+", re.I)
 RETEST_LIMIT = 1
 STUCK_HOURS = 6
@@ -208,29 +212,62 @@ def fix_title(title):
     return TITLE_PREFIX_RE.sub("", title or "").strip()
 
 
-def test_key(f):
-    return (f.get("classname", ""), f.get("name", ""))
+def test_excerpt(text, test):
+    """The output lines of one test (and its subtests) from a package's failure text."""
+    lines, keep = [], False
+    for line in text.splitlines():
+        m = OUTPUT_LINE_RE.match(line)
+        if m:
+            keep = m.group(1) == test or m.group(1).startswith(test + "/")
+        if keep:
+            lines.append(line)
+    return collector.excerpt("\n".join(lines) if lines else text)
+
+
+def failing_tests(f):
+    """One entry per failing test. A package-level case (unit jobs) is split by its `--- FAIL:` lines; any other
+    case, such as an e2e test, is one entry."""
+    key = (f.get("classname", ""), f.get("name", ""))
+    names = sorted(set(FAIL_LINE_RE.findall(f.get("text", ""))))
+    if not names:
+        return [((*key, None), f)]
+    return [((*key, t), {**f, "test": t, "excerpt": test_excerpt(f["text"], t)}) for t in names]
 
 
 def classify(pr_failures, periodic_failures, issue_sigs):
-    """Split presubmit failures into the issue's targets, failures new with this change, and pre-existing ones.
+    """Split presubmit failures into the issue's targets, failures new with this change, and pre-existing ones,
+    test by test.
 
     A target has one of the issue's signatures or is the same test as a periodic failure with one of them.
-    A pre-existing failure also fails in the latest periodic build of the job's tabs.
+    A pre-existing failure is the same test failing in the latest periodic build of the job's tabs. Anything else,
+    including another test in a package that already fails, is new.
     Returns the split and the targets that the change fixed."""
-    periodic = {test_key(f) for f in periodic_failures}
-    targets = {test_key(f): f for f in periodic_failures if f.get("signature") in issue_sigs}
+    periodic = dict(u for f in periodic_failures for u in failing_tests(f))
+    targets = [k for f in periodic_failures if f.get("signature") in issue_sigs for k, _ in failing_tests(f)]
+    # If one side's text names no tests, fall back to matching the whole case.
+    same = lambda k, keys: k in keys or k[:2] + (None,) in keys
     split = {"target": [], "new": [], "pre-existing": []}
+    failing = set()
     for f in pr_failures:
-        if f.get("signature") in issue_sigs or test_key(f) in targets:
-            split["target"].append(f)
-        elif test_key(f) in periodic:
-            split["pre-existing"].append(f)
-        else:
-            split["new"].append(f)
-    failing = {test_key(f) for f in pr_failures}
-    fixed = [f for k, f in targets.items() if k not in failing]
+        for k, u in failing_tests(f):
+            failing.add(k)
+            if f.get("signature") in issue_sigs or same(k, targets):
+                split["target"].append(u)
+            elif same(k, periodic):
+                split["pre-existing"].append(u)
+            else:
+                split["new"].append(u)
+    fixed = [periodic[k] for k in targets if k not in failing and k[:2] + (None,) not in failing]
     return split, fixed
+
+
+def display(f):
+    """`TestX` (pkg/kubelet) for a unit test, `name` (classname) for anything else."""
+    if f.get("test"):
+        package = re.sub(r"^\[[^\]]*\]\s*", "", f.get("classname", ""))
+        package = f"{package}/{f.get('name', '')}".removeprefix("k8s.io/kubernetes/")
+        return f"`{f['test']}` ({package})"
+    return f"`{f['name']}`" + (f" ({f['classname']})" if f.get("classname") else "")
 
 
 def presubmit_failures(target_url):
@@ -240,8 +277,11 @@ def presubmit_failures(target_url):
     if not loc:
         info["missing"].append(f"not a Prow job URL: {target_url}")
         return [], info
-    bucket, base = loc
-    _, failures = collector.collect_junit(info, bucket, base)
+    return junit_failures(*loc, info)
+
+
+def junit_failures(bucket, base, info):
+    _, failures = collector.collect_junit(info, bucket, base, max_text=MAX_VERIFY_TEXT)
     out = []
     for f in failures:
         location = collector.failure_location(f["text"])
@@ -267,10 +307,15 @@ def periodic_failures(tabs, dashboard):
             if tab not in summary:
                 notes.append(f"{tab}: not on the {dashboard} dashboard")
                 continue
+            # The collector picks the latest finished build; its JUnit is read again whole, like the presubmit's.
             info = collector.collect_tab_safe(tab, summary[tab], args, None, out)
-            failures.extend(info.get("failures", []))
             errors.extend(f"{tab}: {e}" for e in info.get("errors", []))
-            errors.extend(f"{tab}: {e}" for e in info.get("missing", []) if e.startswith("JUnit"))
+            if info.get("result") != "failed" or not info.get("gcs_prefix"):
+                continue
+            bucket, _, prefix = info["gcs_prefix"].partition("/")
+            found, jinfo = junit_failures(bucket, f"{prefix}/{info['latest_build']}", {"errors": [], "missing": []})
+            failures.extend(found)
+            errors.extend(f"{tab}: {e}" for e in jinfo["errors"] + jinfo["missing"])
     return failures, errors, notes
 
 
@@ -315,13 +360,25 @@ def upstream_body(fork, pr, issue_repo, issue, tabs, dashboard):
 def failure_lines(failures, detailed=True):
     lines = []
     for i, f in enumerate(failures):
-        name = f"`{f['name']}`" + (f" ({f['classname']})" if f.get("classname") else "")
+        name = display(f)
         link = f" · [{f['job']}]({f['prow']})" if f.get("job") else ""
         if detailed and i < MAX_DETAILED:
             lines += [f"- {name}{link}", "", "  ```", *("  " + l for l in f["excerpt"].splitlines()), "  ```"]
         else:
             lines.append(f"- {name}{link}")
     return lines
+
+
+def still_red_detail(failed_jobs, pre_existing, fixed, links):
+    """A pass whose Prow jobs are still red: say so plainly, so the ❌ upstream isn't mistaken for this change."""
+    jobs = ", ".join(f"`{j}`" for j in failed_jobs)
+    shown = ", ".join(display(f) for f in pre_existing[:10]) + (f", and {len(pre_existing) - 10} more"
+                                                                 if len(pre_existing) > 10 else "")
+    fixed_text = f" Fixed: {', '.join(display(f) for f in fixed)}." if fixed else ""
+    return (f"the fix holds.{fixed_text} {jobs} still {'fails' if len(failed_jobs) == 1 else 'fail'} (❌ upstream) "
+            f"because of {len(pre_existing)} {'test that also fails' if len(pre_existing) == 1 else 'tests that also fail'} in the "
+            f"latest periodic build, without this change: {shown}. This PR doesn't cause them; mention them in the "
+            f"upstream PR description for reviewers. Runs: {links}.")
 
 
 def feedback_body(rnd, upstream_url, split, fixed, notes):
@@ -339,7 +396,7 @@ def feedback_body(rnd, upstream_url, split, fixed, notes):
         lines += ["Also failing in the latest periodic build, so probably unrelated. Change them only if this PR "
                   "caused them:", "", *failure_lines(split["pre-existing"], detailed=False), ""]
     if fixed:
-        lines += ["Fixed by this change: " + ", ".join(f"`{f['name']}`" for f in fixed), ""]
+        lines += ["Fixed by this change: " + ", ".join(display(f) for f in fixed), ""]
     if notes:
         lines += ["Comparison notes: " + "; ".join(notes[:5]), ""]
     lines.append("Fix the remaining failures with the smallest change. Do not add skips, weaken assertions, or "
@@ -610,9 +667,7 @@ class Verifier:
         issue = self.gh.get(f"/repos/{self.issue_repo}/issues/{state['issue']}")
         split, fixed = classify(pr_failures, periodic, issue_signatures(issue.get("body")))
         if not split["target"] and not split["new"]:
-            names = ", ".join(f"`{f['name']}`" for f in split["pre-existing"][:10])
-            return self.passed(pr, state, f"the fix holds; the only failures also fail in the latest periodic build "
-                                          f"({names}). Runs: {links}.")
+            return self.passed(pr, state, still_red_detail(failed, split["pre-existing"], fixed, links))
         if state["round"] >= MAX_ROUNDS:
             return self.give_up(pr, state, state["issue"], f"Round {state['round']} still fails: {links}.")
         body = feedback_body(state["round"], state["upstream_url"], split, fixed, notes)

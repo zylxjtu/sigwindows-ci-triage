@@ -237,10 +237,13 @@ each open Copilot PR in `zylxjtu/kubernetes` that targets `sigwin-ci-base`:
    | `capz-windows-master-serial-slow` | `pull-kubernetes-e2e-capz-windows-serial-slow` |
 
    Tabs without a presubmit, such as Hyper-V, are left to a human.
-4. **Judge.** When the jobs finish, it reads their JUnit results from GCS and compares them with the latest periodic
-   build, using the collector's signatures. A failure is a *target* when it has one of the issue's signatures or is
-   the same test, *pre-existing* when it also fails in the periodic build, and *new* otherwise. The round passes when
-   no target or new failure remains.
+4. **Judge.** When the jobs finish, it reads their JUnit results from GCS and compares them, **test by test**, with
+   the latest periodic build of the issue's tabs. Unit jobs record one JUnit case per package, so each case is split
+   into its failing tests by their `--- FAIL:` lines. A failing test is a *target* when it is the issue's failure
+   (one of its signatures, or the same test), *pre-existing* when the same test also fails in the periodic build,
+   and *new* otherwise, including another test in a package that already fails. The round passes when no target or
+   new failure remains. A job can therefore pass verification while Prow still shows ❌ because of pre-existing
+   failures; the pass comment then says so and names those tests.
 5. **Report.**
    - **Pass:** the fork PR gets `prow-verified`, and the issue gets a comment. The upstream draft stays on hold for you.
    - **Fail:** an `@copilot` comment on the fork PR lists the target and new failures with excerpts, and Copilot works
@@ -298,8 +301,12 @@ zylxjtu/kubernetes#1 after an 8-minute Copilot session). Steps 3 to 6 run once `
      build, such as the `kuberuntime` and `cache` failures, are *pre-existing* and don't count. PR 1 gets
      `@copilot The SIG Windows presubmits … still fail … **Still failing** …` with excerpts. Copilot pushes a new
      commit, and round 2 force-pushes `sigwin-verify/pr-1` and runs `/test` again on the same PR 2.
-   - **Pass:** PR 1 gets `prow-verified`, the issue gets "Verified upstream in round 1 …", and `github-actions[bot]`
-     comments `@zylxjtu ✅ Verification passed …`, which notifies you.
+   - **Pass:** this is what happened on Dec 7. The Prow job stayed ❌ because 4 other Windows unit tests also fail
+     on `master`, but the target test passed and nothing new failed. PR 1 gets `prow-verified` and a comment:
+     "✅ Round 1: the fix holds. Fixed: `TestRetryPendingAllocationsInfeasibleMetric` (pkg/kubelet/allocation).
+     `pull-kubernetes-unit-windows-master` still fails (❌ upstream) because of 4 tests that also fail in the latest
+     periodic build, without this change: …". The issue gets the same summary, and `github-actions[bot]` comments
+     `@zylxjtu ✅ Verification passed …`, which notifies you.
 6. **You submit PR 2.**
    1. Close PR 1, so the automation leaves `sigwin-verify/pr-1` alone.
    2. Review PR 2's diff. Kubernetes expects you to understand and be able to explain every line.

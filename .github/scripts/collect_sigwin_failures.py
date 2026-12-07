@@ -428,7 +428,7 @@ def select_build(overall, builds, last_triaged, pending=()):
     return {"index": i, "build": builds[i], "new": is_newer(builds[i], last_triaged)}
 
 
-def collect_junit(info, bucket, base):
+def collect_junit(info, bucket, base, max_text=MAX_FAILURE_TEXT):
     """Fetch and parse every JUnit file of one build. Returns (counts, failures)."""
     junit = {"files": [], "cases": 0, "failed": 0, "skipped": 0}
     failures = []
@@ -442,7 +442,7 @@ def collect_junit(info, bucket, base):
             junit["files"].append({"path": rel, "size": int(item.get("size", 0))})
             try:
                 data = fetch(f"{GCS}/{bucket}/{base}/{rel}", max_bytes=MAX_JUNIT_BYTES, timeout=120)
-                c, f, s, fl = parse_junit(data)
+                c, f, s, fl = parse_junit(data, max_text)
                 junit["cases"] += c
                 junit["failed"] += f
                 junit["skipped"] += s
@@ -484,7 +484,7 @@ def safe_name(tab):
     return re.sub(r"[^A-Za-z0-9._-]", "_", tab)
 
 
-def parse_junit(data):
+def parse_junit(data, max_text=MAX_FAILURE_TEXT):
     # Cleanup from k8s_test_analyzer JUnitParser._sanitize_xml.
     data = re.sub(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]", b"", data)
     data = data.replace(b"]]>]]>", b"]]]]><![CDATA[>")
@@ -505,7 +505,7 @@ def parse_junit(data):
             failures.append({
                 "name": el.get("name", ""),
                 "classname": el.get("classname", ""),
-                "text": text[:MAX_FAILURE_TEXT],
+                "text": text[:max_text],
             })
         el.clear()
     return cases, failed, skipped, failures

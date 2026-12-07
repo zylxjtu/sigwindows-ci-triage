@@ -114,8 +114,9 @@ def status(state, updated="2026-12-07T02:00:00Z"):
     return {"context": JOB, "state": state, "updated_at": updated, "target_url": f"{pv.PROW_VIEW}bucket/pr-logs/x/1"}
 
 
-def failure(name, sig, classname="k8s.io/kubernetes/pkg/kubelet"):
-    return {"name": name, "classname": classname, "signature": sig, "excerpt": f"{name} failed", "text": ""}
+def failure(name, sig, classname="k8s.io/kubernetes/pkg/kubelet", tests=()):
+    text = "".join(f"=== RUN   {t}\n    x_test.go:1: boom\n--- FAIL: {t} (0.00s)\n" for t in tests)
+    return {"name": name, "classname": classname, "signature": sig, "excerpt": f"{name} failed", "text": text}
 
 
 class HelpersTest(unittest.TestCase):
@@ -150,6 +151,19 @@ class HelpersTest(unittest.TestCase):
         self.assertTrue(pv.Verifier.copilot_busy(wip, None))
         self.assertFalse(pv.Verifier.copilot_busy(wip, {"status": "completed"}))
         self.assertTrue(pv.Verifier.copilot_busy(PR, {"status": "in_progress"}))
+
+    def test_a_new_test_failing_in_an_already_failing_package_is_new(self):
+        periodic = [failure("kubelet", "b" * 12, tests=["TestOld"]), failure("allocation", "a" * 12, tests=["TestT"])]
+        pr = [failure("kubelet", "c" * 12, tests=["TestOld", "TestNew"])]
+        split, fixed = pv.classify(pr, periodic, {"a" * 12})
+        self.assertEqual([f["test"] for f in split["pre-existing"]], ["TestOld"])
+        self.assertEqual([f["test"] for f in split["new"]], ["TestNew"])
+        self.assertIn("TestNew", split["new"][0]["excerpt"])
+        self.assertNotIn("TestOld", split["new"][0]["excerpt"])
+        self.assertEqual([f["test"] for f in fixed], ["TestT"])
+        self.assertEqual(pv.display(fixed[0]), "`TestT` (pkg/kubelet/allocation)")
+        split, fixed = pv.classify([failure("allocation", "d" * 12, tests=["TestT"])], periodic, {"a" * 12})
+        self.assertEqual(([f["test"] for f in split["target"]], fixed), (["TestT"], []))
 
     def test_titles_drop_copilot_and_fork_markers(self):
         for title in ("Fix it", "[WIP] Fix it", "[fork] Fix it", "[WIP] [fork] Fix it", "[fork][WIP]Fix it"):
@@ -236,12 +250,16 @@ class VerifierTest(unittest.TestCase):
 
     def test_only_pre_existing_failures_count_as_a_pass(self):
         fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")])
-        periodic = [failure("allocation", "aaaaaaaaaaaa"), failure("kubelet", "bbbbbbbbbbbb")]
-        with mock.patch.object(pv, "presubmit_failures", return_value=([failure("kubelet", "bbbbbbbbbbbb")],
+        periodic = [failure("allocation", "a" * 12, tests=["TestT"]), failure("kubelet", "b" * 12, tests=["TestOld"])]
+        with mock.patch.object(pv, "presubmit_failures", return_value=([failure("kubelet", "b" * 12, tests=["TestOld"])],
                                                                        {"errors": [], "missing": []})), \
                 mock.patch.object(pv, "periodic_failures", return_value=(periodic, [], [])):
             verifier(fake).handle(PR)
         self.assertEqual(fake.state()["phase"], "passed")
+        body = fake.posted(f"/repos/{FORK}/issues/1/comments")[-1]
+        for text in (f"`{JOB}` still fails (❌ upstream)", "1 test that also fails in the latest periodic build", "`TestOld` (pkg/kubelet/kubelet)",
+                     "Fixed: `TestT`"):
+            self.assertIn(text, body)
 
     def test_failure_on_the_last_round_needs_a_human(self):
         state = {**TESTING, "round": pv.MAX_ROUNDS}

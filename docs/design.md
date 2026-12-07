@@ -200,9 +200,13 @@ run waits and retries, because partial results could pass a change whose target 
 
 Each transition posts one comment on the fork PR with a hidden JSON marker; the next run reads the last marker
 written by the fork owner, so markers from other users are ignored. A new head whose tree hasn't changed keeps the
-previous result instead of starting a round. Failures are classified with the collector's code: a presubmit failure
-is a target when it carries one of the issue's `Signatures:` or is the same test, and pre-existing when the latest
-periodic build of the job's tabs also fails it.
+previous result instead of starting a round. Failures are classified test by test, with the collector's JUnit and
+signature code: unit jobs record one JUnit case per package, so each case is split into its failing tests by their
+`--- FAIL:` lines, read in full rather than at the collector's 20 KB cap. A failing test is a target when its case
+carries one of the issue's `Signatures:` or it is the same test, pre-existing when the latest periodic build of the
+job's tabs fails the same test, and new otherwise, so a new failure can't hide in a package that already fails. A
+pass can leave the Prow job red; the pass comment names the pre-existing tests so the ❌ isn't mistaken for the
+change.
 
 **Kubernetes rules.** The community's
 [AI guidance](https://github.com/kubernetes/community/blob/master/contributors/guide/contributing.md#ai-guidance)
