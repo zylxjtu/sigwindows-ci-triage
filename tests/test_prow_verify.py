@@ -21,20 +21,15 @@ def marker_comment(state, login="me"):
 
 class FakeGitHub:
     def __init__(self, comments=(), busy=False, open_drafts=0, upstream=None, statuses=(), ref_exists=False,
-                 labels=(), upstream_head=None, run_created="2026-12-07T00:00:00Z", files=None, events=(),
-                 fixes=None, blocker_state="open", merge="merged", fix_files=None):
+                 labels=(), upstream_head=None, run_created="2026-12-07T00:00:00Z", files=None, events=()):
         self.comments, self.busy, self.open = list(comments), busy, open_drafts
         self.upstream, self.statuses, self.ref_exists = upstream, list(statuses), ref_exists
         self.labels, self.upstream_head, self.run_created = list(labels), upstream_head, run_created
         self.files = files if files is not None else [{"filename": "pkg/kubelet/allocation/a_test.go"}]
         self.events = list(events)
-        self.fixes, self.blocker_state, self.merge = fixes or {}, blocker_state, merge
-        self.fix_files = fix_files or {}
-        self.reads = []
         self.writes = []
 
     def get(self, path):
-        self.reads.append(path)
         if path == f"/repos/{FORK}/pulls/1":
             return {**PR, "state": "open", "labels": [{"name": l} for l in self.labels]}
         if path == f"/repos/{UPSTREAM}/pulls/99":
@@ -55,15 +50,7 @@ class FakeGitHub:
         if path.startswith(f"/repos/{UPSTREAM}/pulls?"):
             return [self.upstream] if self.upstream else []
         if path.startswith("/search/issues"):
-            if "sigwin-verify" in pv.urllib.parse.unquote(path):
-                return {"total_count": self.open}
-            query = pv.urllib.parse.unquote(path)
-            return {"items": [{"number": n} for t, ns in self.fixes.items() if f'"{t}"' in query for n in ns]}
-        if path.startswith(f"/repos/{UPSTREAM}/pulls/") and "/files" in path:
-            number = int(path.split("/")[5])
-            return [{"filename": f} for f in self.fix_files.get(number, ["pkg/kubelet/kubelet/fix.go"])]
-        if path.startswith(f"/repos/{UPSTREAM}/pulls/"):
-            return {"state": self.blocker_state}
+            return {"total_count": self.open}
         if path.startswith(f"/repos/{UPSTREAM}/commits/"):
             return {"statuses": self.statuses}
         raise AssertionError(f"unexpected GET {path}")
@@ -80,10 +67,6 @@ class FakeGitHub:
 
     def write(self, method, path, body=None, fake=None):
         self.writes.append((method, path, body))
-        if path == f"/repos/{FORK}/merges":
-            if self.merge == "conflict":
-                raise pv.GitHubError("conflict", 409)
-            return {"sha": "m" * 40} if self.merge == "merged" else None
         if path.endswith("/git/commits"):
             return {"sha": "s" * 40}
         if path == f"/repos/{UPSTREAM}/pulls":
@@ -274,95 +257,18 @@ class VerifierTest(unittest.TestCase):
         self.assertIn("**Still failing**", body)
         self.assertEqual(fake.state()["phase"], "fixing")
 
-    def run_failing_round(self, fake, pr_failures, periodic):
-        with mock.patch.object(pv, "presubmit_failures", return_value=(pr_failures, {"errors": [], "missing": []})), \
-                mock.patch.object(pv, "periodic_failures", return_value=(periodic, [], [])):
-            return verifier(fake).handle(PR)
-
-    def test_pre_existing_failures_must_be_fixed_too(self):
+    def test_only_pre_existing_failures_count_as_a_pass(self):
         fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")])
-        periodic = [failure("allocation", "a" * 12, tests=["TestT"]), failure("kubelet", "b" * 12, tests=["TestOld"])]
-        self.run_failing_round(fake, [failure("kubelet", "b" * 12, tests=["TestOld"])], periodic)
-        self.assertEqual(fake.state()["phase"], "fixing")
-        body = fake.posted(f"/repos/{FORK}/issues/1/comments")[-1]
-        for text in ("@copilot ", "Every requested job must pass", "**Also failing on `master`**", "`TestOld`",
-                     "Fixed by this change: `TestT`"):
-            self.assertIn(text, body)
-
-    def test_failures_with_an_open_upstream_fix_block_instead_of_using_rounds(self):
-        bot = FakeNotifier()
-        fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")], fixes={"TestOld": [142372]})
         periodic = [failure("allocation", "a" * 12, tests=["TestT"]), failure("kubelet", "b" * 12, tests=["TestOld"])]
         with mock.patch.object(pv, "presubmit_failures", return_value=([failure("kubelet", "b" * 12, tests=["TestOld"])],
                                                                        {"errors": [], "missing": []})), \
                 mock.patch.object(pv, "periodic_failures", return_value=(periodic, [], [])):
-            verifier(fake, bot).handle(PR)
-        state = fake.state()
-        self.assertEqual((state["phase"], state["blocking"], state["round"]), ("blocked-upstream", [142372], 1))
-        self.assertEqual(state["blocked_tests"], ["`TestOld` (pkg/kubelet/kubelet)"])
-        self.assertNotIn("@copilot", fake.posted(f"/repos/{FORK}/issues/1/comments")[-1])
-        self.assertTrue(bot.bodies[0].startswith("@me ⏸"))
-        # The same fix stays with Copilot when another failure is still its job.
-        fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")], fixes={"TestOld": [142372]})
-        pr = [failure("kubelet", "b" * 12, tests=["TestOld"]), failure("cache", "e" * 12, tests=["TestNew"])]
-        self.run_failing_round(fake, pr, periodic)
+            verifier(fake).handle(PR)
+        self.assertEqual(fake.state()["phase"], "passed")
         body = fake.posted(f"/repos/{FORK}/issues/1/comments")[-1]
-        self.assertIn("**Leave these alone**", body)
-        self.assertIn("kubernetes/kubernetes#142372", body)
-
-    def test_only_prs_changing_the_test_package_count_as_fixes(self):
-        periodic = [failure("allocation", "a" * 12, tests=["TestT"]), failure("kubelet", "b" * 12, tests=["TestOld"])]
-        # Mentions the test but changes another package, like kubernetes/kubernetes#142372.
-        fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")], fixes={"TestOld": [142372]},
-                          fix_files={142372: ["pkg/kubelet/kubelet/userns/mapping.go"]})
-        self.run_failing_round(fake, [failure("kubelet", "b" * 12, tests=["TestOld"])], periodic)
-        self.assertEqual(fake.state()["phase"], "fixing")
-        # A package-level failure without test names is never looked up by its package name.
-        fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")], fixes={"kubelet": [1]})
-        self.run_failing_round(fake, [failure("kubelet", "b" * 12)], [failure("kubelet", "b" * 12)])
-        self.assertEqual(fake.state()["phase"], "fixing")
-        self.assertFalse(any(p.startswith("/search/") for p in fake.reads))
-
-    def test_a_test_that_blocked_once_goes_to_copilot_if_it_still_fails(self):
-        state = {**TESTING, "blocked_tests": ["`TestOld` (pkg/kubelet/kubelet)"]}
-        fake = FakeGitHub(comments=[marker_comment(state)], statuses=[status("failure")], fixes={"TestOld": [7]})
-        periodic = [failure("allocation", "a" * 12, tests=["TestT"]), failure("kubelet", "b" * 12, tests=["TestOld"])]
-        self.run_failing_round(fake, [failure("kubelet", "b" * 12, tests=["TestOld"])], periodic)
-        self.assertEqual(fake.state()["phase"], "fixing")
-        self.assertIn("**Also failing on `master`**", fake.posted(f"/repos/{FORK}/issues/1/comments")[-1])
-
-    def test_a_transient_base_sync_error_leaves_the_pr_blocked_for_a_retry(self):
-        blocked = {**TESTING, "phase": "blocked-upstream", "blocking": [142372]}
-        fake = FakeGitHub(comments=[marker_comment(blocked)], blocker_state="closed")
-        with mock.patch.object(pv.sync_fork_bases, "sync_fork", side_effect=pv.sync_fork_bases.ApiError(502, "bad")):
-            fake.token = "t"
-            with self.assertRaises(pv.sync_fork_bases.ApiError):
-                verifier(fake).handle(PR)
-        self.assertEqual(fake.writes, [])
-
-    def test_blocked_pr_is_retested_on_the_new_base_once_upstream_fixes_close(self):
-        blocked = {**TESTING, "phase": "blocked-upstream", "blocking": [142372], "round": pv.MAX_ROUNDS}
-        fake = FakeGitHub(comments=[marker_comment(blocked)])
-        self.assertIn("waiting for kubernetes/kubernetes#142372", verifier(fake).handle(PR))
-        self.assertEqual(fake.writes, [])
-        with mock.patch.object(pv.Verifier, "refresh_base", return_value=None):
-            fake = FakeGitHub(comments=[marker_comment(blocked)], blocker_state="closed")
-            verifier(fake).handle(PR)
-            merge = next(b for m, p, b in fake.writes if p == f"/repos/{FORK}/merges")
-            self.assertEqual((merge["base"], merge["head"]), ("copilot/fix", pv.BASE_BRANCH))
-            self.assertEqual(fake.state()["phase"], "refreshing")
-            # Copilot's branch now has the merge: the last round runs again instead of giving up.
-            refreshing = {**fake.state(), "head": "o" * 40, "tree": "u" * 40}
-            upstream = {"number": 99, "state": "open", "html_url": TESTING["upstream_url"], "title": "Fix it"}
-            fake = FakeGitHub(comments=[marker_comment(refreshing)], upstream=upstream, ref_exists=True)
-            verifier(fake).handle(PR)
-            self.assertEqual((fake.state()["phase"], fake.state()["round"]), ("testing", pv.MAX_ROUNDS))
-            fake = FakeGitHub(comments=[marker_comment(blocked)], blocker_state="closed", merge="conflict")
-            verifier(fake).handle(PR)
-            self.assertEqual(fake.state()["phase"], "needs-human")
-            fake = FakeGitHub(comments=[marker_comment(blocked)], blocker_state="closed", merge="none")
-            verifier(fake).handle(PR)
-            self.assertEqual(fake.posted(f"/repos/{UPSTREAM}/issues/99/comments"), [f"/test {JOB}"])
+        for text in (f"`{JOB}` still fails (❌ upstream)", "1 test that also fails in the latest periodic build", "`TestOld` (pkg/kubelet/kubelet)",
+                     "Fixed: `TestT`"):
+            self.assertIn(text, body)
 
     def test_failure_on_the_last_round_needs_a_human(self):
         state = {**TESTING, "round": pv.MAX_ROUNDS}

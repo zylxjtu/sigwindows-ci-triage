@@ -4,10 +4,10 @@
 Each run looks at the open Copilot PRs in the fork that target sigwin-ci-base. When a PR has new code, it
 squashes the change into one commit on sigwin-verify/pr-N, keeps one draft PR open for that branch upstream,
 and asks Prow to run the presubmits that match the TestGrid tabs of the PR's issue. When the jobs finish, it
-reports on the fork PR. A round passes only when every requested job is green; it is labeled prow-verified. Any
-failing test goes back to Copilot in an @copilot comment, up to MAX_ROUNDS rounds, after which the PR is labeled
-needs-human. Tests that also fail on master and already have an open upstream PR are left alone: if only those
-fail, the PR waits for them (blocked-upstream) and is re-tested on the latest sigwin-ci-base once they close.
+reports on the fork PR. A round passes when the issue's target failures are gone and nothing new fails; tests
+that also fail in the latest periodic build don't count against it, because other issues own them. A pass is
+labeled prow-verified, and target or new failures go back to Copilot in an @copilot comment, up to MAX_ROUNDS
+rounds, after which the PR is labeled needs-human.
 
 The state of each PR lives in a hidden marker in the last status comment this script posted there, so every
 run resumes where the previous one stopped.
@@ -31,13 +31,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import collect_sigwin_failures as collector  # noqa: E402
-import sync_fork_bases  # noqa: E402
 
 GITHUB_API = "https://api.github.com"
 PROW_VIEW = "https://prow.k8s.io/view/gs/"
 BASE_BRANCH = "sigwin-ci-base"
 VERIFY_PREFIX = "sigwin-verify/pr-"
-MAX_ROUNDS = 5
+MAX_ROUNDS = 3
 MAX_OPEN = 3
 ANY_FILES_LABEL = "verify-any-files"
 # Go files here are tools and scripts that CI runs, or code that isn't ours to change.
@@ -56,7 +55,7 @@ FEEDBACK_HOURS = 3
 HEAD_WAIT_SECONDS = 60
 # Phases where the next step needs no human: the run keeps checking instead of relying on scheduled runs, which
 # GitHub can delay by hours.
-WAITING_PHASES = {"pushed", "testing", "fixing", "refreshing"}
+WAITING_PHASES = {"pushed", "testing", "fixing"}
 # Slack between starting a watcher and the run's creation time, when matching Copilot PRs opened after it.
 PR_WAIT_SLACK = datetime.timedelta(minutes=2)
 MAX_DETAILED = 8
@@ -266,22 +265,6 @@ def classify(pr_failures, periodic_failures, issue_sigs):
     return split, fixed
 
 
-def package_dir(f):
-    """Repository directory of a failing unit test's package, or test/e2e for an e2e test; None if unknown."""
-    if f.get("test"):
-        package = re.sub(r"^\[[^\]]*\]\s*", "", f.get("classname", ""))
-        return f"{package}/{f.get('name', '')}".removeprefix("k8s.io/kubernetes/")
-    if " " in f.get("name", ""):
-        return "test/e2e"
-    return None
-
-
-def search_name(f):
-    """The name to search upstream PRs for: a test name, never a bare package name such as "kubelet"."""
-    name = f.get("test") or (f.get("name", "") if " " in f.get("name", "") else "")
-    return re.sub(r'["\\]', " ", name)[:120].strip()
-
-
 def display(f):
     """`TestX` (pkg/kubelet) for a unit test, `name` (classname) for anything else."""
     if f.get("test"):
@@ -399,14 +382,23 @@ def dedupe(failures):
     return out
 
 
-def upstream_links(upstream, numbers):
-    return ", ".join(f"{upstream}#{n}" for n in numbers)
+def still_red_detail(failed_jobs, pre_existing, fixed, links):
+    """A pass whose Prow jobs are still red: say so plainly, so the ❌ upstream isn't mistaken for this change."""
+    pre_existing = dedupe(pre_existing)
+    jobs = ", ".join(f"`{j}`" for j in failed_jobs)
+    shown = ", ".join(display(f) for f in pre_existing[:10]) + (f", and {len(pre_existing) - 10} more"
+                                                                 if len(pre_existing) > 10 else "")
+    fixed_text = f" Fixed: {', '.join(display(f) for f in fixed)}." if fixed else ""
+    return (f"the fix holds.{fixed_text} {jobs} still {'fails' if len(failed_jobs) == 1 else 'fail'} (❌ upstream) "
+            f"because of {len(pre_existing)} {'test that also fails' if len(pre_existing) == 1 else 'tests that also fail'} in the "
+            f"latest periodic build, without this change: {shown}. This PR doesn't cause them; mention them in the "
+            f"upstream PR description for reviewers. Runs: {links}.")
 
 
-def feedback_body(rnd, upstream_url, split, to_fix, left_alone, blockers, upstream, fixed, notes):
+def feedback_body(rnd, upstream_url, split, fixed, notes):
     lines = [
         f"@copilot The SIG Windows presubmits on the upstream draft {upstream_url} still fail with this change "
-        f"(round {rnd} of {MAX_ROUNDS}). Every requested job must pass.",
+        f"(round {rnd} of {MAX_ROUNDS}).",
         "",
     ]
     if split["target"]:
@@ -414,18 +406,15 @@ def feedback_body(rnd, upstream_url, split, to_fix, left_alone, blockers, upstre
     if split["new"]:
         lines += ["**New failures** — not failing in the latest periodic build, so likely caused by this change:",
                   "", *failure_lines(split["new"]), ""]
-    if to_fix:
-        lines += ["**Also failing on `master`** — these fail in the latest periodic build too, but the job passes "
-                  "only once they're fixed. Fix each of them as well:", "", *failure_lines(to_fix), ""]
-    if left_alone:
-        lines += ["**Leave these alone** — they also fail on `master`, and an open upstream PR already fixes them:",
-                  "", *(f"- {display(f)}: {upstream_links(upstream, blockers[display(f)])}" for f in left_alone), ""]
+    if split["pre-existing"]:
+        lines += ["Also failing in the latest periodic build, so probably unrelated. Change them only if this PR "
+                  "caused them:", "", *failure_lines(dedupe(split["pre-existing"]), detailed=False), ""]
     if fixed:
         lines += ["Fixed by this change: " + ", ".join(display(f) for f in fixed), ""]
     if notes:
         lines += ["Comparison notes: " + "; ".join(notes[:5]), ""]
-    lines.append("Fix each remaining failure with the smallest change for it. Do not add skips, weaken assertions, or "
-                 "retag tests to hide a failure, and don't change the tests to leave alone.")
+    lines.append("Fix the remaining failures with the smallest change. Do not add skips, weaken assertions, or "
+                 "retag tests to hide a failure.")
     body = "\n".join(lines)
     return body if len(body) <= MAX_COMMENT else body[:MAX_COMMENT] + "\n...[truncated]"
 
@@ -448,8 +437,6 @@ class Verifier:
         self.reset = False
         self.open_count = None  # verification drafts open upstream, counted once per pass
         self.waiting = False  # set when a handled PR will move on without a human
-        self.fix_search = {}  # test name -> open upstream PRs mentioning it, per run
-        self.pr_files = {}  # upstream PR number -> files it changes, per run
 
     # --- state -------------------------------------------------------------------------------------------
 
@@ -527,41 +514,6 @@ class Verifier:
         head = urllib.parse.quote(f"{self.owner}:{branch}", safe="")
         prs = self.gh.get(f"/repos/{self.upstream}/pulls?state=all&head={head}&per_page=5")
         return prs[0] if prs else None
-
-    def upstream_fixes(self, failures, exclude, already_blocked=()):
-        """Open upstream PRs that fix each failing test: they name the test in their title or description and change
-        files in its package directory. Tests that blocked this PR before are not looked up again, so a test whose
-        fix closed but still fails goes to Copilot instead of blocking forever."""
-        found = {}
-        for f in failures:
-            name, directory = search_name(f), package_dir(f)
-            if display(f) in already_blocked or not name or not directory:
-                continue
-            if name not in self.fix_search:
-                q = f'repo:{self.upstream} is:pr is:open in:title,body "{name}"'
-                items = self.gh.get(f"/search/issues?q={urllib.parse.quote(q)}&per_page=10").get("items", [])
-                self.fix_search[name] = [i["number"] for i in items]
-            numbers = [n for n in self.fix_search[name] if n != exclude and self.changes_dir(n, directory)]
-            if numbers:
-                found[display(f)] = numbers
-        return found
-
-    def changes_dir(self, number, directory):
-        if number not in self.pr_files:
-            files = self.gh.get(f"/repos/{self.upstream}/pulls/{number}/files?per_page=100")
-            self.pr_files[number] = [f["filename"] for f in files]
-        if directory == "test/e2e":
-            return any(name.startswith("test/e2e/") for name in self.pr_files[number])
-        return any(os.path.dirname(name) == directory for name in self.pr_files[number])
-
-    def refresh_base(self):
-        """Fast-forward sigwin-ci-base to upstream. Returns an error message, or None."""
-        if getattr(self.gh, "dry_run", False):
-            self.log(f"[dry-run] sync {self.fork} {BASE_BRANCH}")
-            return None
-        # Network and server errors propagate: the PR stays blocked-upstream and the next pass retries.
-        result = sync_fork_bases.sync_fork(self.fork, self.gh.token)
-        return result.get("detail") if result.get("status") == "error" else None
 
     def can_open_draft(self):
         # Search indexes new PRs late, so drafts opened during this run are added to one count per run.
@@ -641,11 +593,8 @@ class Verifier:
             return self.post_state(n, {**state, "head": head},
                                    f"No code change since round {state.get('round')}; its result stands.")
         rnd = state.get("round", 0)
-        # A re-test after upstream fixes merged is the same round on newer code; it doesn't use a round.
-        refreshing = state.get("phase") == "refreshing"
-        if rnd >= MAX_ROUNDS and not refreshing:
+        if rnd >= MAX_ROUNDS:
             return self.give_up(pr, state, issue["number"], f"All {MAX_ROUNDS} verification rounds are used.")
-        next_round = rnd if refreshing else rnd + 1
         compare = self.gh.get(f"/repos/{self.fork}/compare/{BASE_BRANCH}...{head}")
         files = compare.get("files") or []
         if not files:
@@ -687,12 +636,12 @@ class Verifier:
             self.open_count += 1
         self.sync_titles(pr, upstream, title, created)
         new = {
-            "phase": "pushed", "round": next_round, "head": head, "tree": tree, "squash": squash,
+            "phase": "pushed", "round": rnd + 1, "head": head, "tree": tree, "squash": squash,
             "upstream": upstream["number"], "upstream_url": upstream["html_url"], "issue": issue["number"],
             "tabs": tabs, "jobs": jobs, "unmapped": unmapped, "requested": {}, "retests": {},
         }
         if not created and not self.wait_for_head(upstream["number"], squash):
-            return self.post_state(n, new, f"🔄 Round {next_round} of {MAX_ROUNDS}: pushed this PR as one commit to the "
+            return self.post_state(n, new, f"🔄 Round {rnd + 1} of {MAX_ROUNDS}: pushed this PR as one commit to the "
                                            f"upstream draft {upstream['html_url']}; tests start once GitHub shows it.")
         return self.start_tests(n, new)
 
@@ -738,62 +687,13 @@ class Verifier:
                                         "couldn't read the latest periodic build to compare with")
         issue = self.gh.get(f"/repos/{self.issue_repo}/issues/{state['issue']}")
         split, fixed = classify(pr_failures, periodic, issue_signatures(issue.get("body")))
-        # Every failure counts: the round passes only when the jobs are green. Pre-existing failures that an open
-        # upstream PR already fixes are the one exception: Copilot leaves them alone, and the PR waits for them.
-        pre = dedupe(split["pre-existing"])
-        already = set(state.get("blocked_tests", []))
-        blockers = self.upstream_fixes(pre, state["upstream"], already)
-        left_alone = [f for f in pre if display(f) in blockers]
-        to_fix = [f for f in pre if display(f) not in blockers]
-        if not split["target"] and not split["new"] and not to_fix:
-            return self.block(pr, state, left_alone, blockers, fixed, links)
+        # Failures that the latest periodic build has too belong to other issues, so they don't fail this round.
+        if not split["target"] and not split["new"]:
+            return self.passed(pr, state, still_red_detail(failed, split["pre-existing"], fixed, links))
         if state["round"] >= MAX_ROUNDS:
             return self.give_up(pr, state, state["issue"], f"Round {state['round']} still fails: {links}.")
-        body = feedback_body(state["round"], state["upstream_url"], split, to_fix, left_alone, blockers,
-                             self.upstream, fixed, notes)
+        body = feedback_body(state["round"], state["upstream_url"], split, fixed, notes)
         return self.post_state(n, {**state, "phase": "fixing", "feedback_at": iso(utc_now())}, body)
-
-    def block(self, pr, state, left_alone, blockers, fixed, links):
-        n = pr["number"]
-        numbers = sorted({b for f in left_alone for b in blockers[display(f)]})
-        lines = [f"⏸ Round {state['round']}: every remaining failure also fails on `master` and has an open upstream "
-                 "fix, so this PR waits for those PRs instead of using another round. Once they close, it's merged "
-                 f"with the latest `{BASE_BRANCH}` and tested again.", ""]
-        lines += [f"- {display(f)}: {upstream_links(self.upstream, blockers[display(f)])}" for f in left_alone]
-        if fixed:
-            lines += ["", "Fixed by this change: " + ", ".join(display(f) for f in fixed)]
-        lines += ["", f"Runs: {links}."]
-        blocked = sorted(set(state.get("blocked_tests", [])) | set(blockers))
-        result = self.post_state(n, {**state, "phase": "blocked-upstream", "blocking": numbers,
-                                     "blocked_tests": blocked}, "\n".join(lines))
-        self.notify(n, f"⏸ Verification is waiting for upstream PRs: {upstream_links(self.upstream, numbers)}.")
-        return result
-
-    def check_blockers(self, pr, state):
-        n = pr["number"]
-        still_open = [b for b in state.get("blocking", [])
-                      if self.gh.get(f"/repos/{self.upstream}/pulls/{b}")["state"] == "open"]
-        if still_open:
-            return f"#{n}: waiting for {upstream_links(self.upstream, still_open)}"
-        error = self.refresh_base()
-        if error:
-            return self.give_up(pr, state, state["issue"], f"Couldn't update `{BASE_BRANCH}`: {error}")
-        try:
-            merged = self.gh.write("POST", f"/repos/{self.fork}/merges", {
-                "base": pr["head"]["ref"], "head": BASE_BRANCH,
-                "commit_message": f"Merge {BASE_BRANCH} to test again after upstream fixes",
-            }, fake={"sha": "dry-run"})
-        except GitHubError as e:
-            if e.status == 409:
-                return self.give_up(pr, state, state["issue"],
-                                    f"Merging the latest `{BASE_BRANCH}` into this PR conflicts.")
-            raise
-        closed = upstream_links(self.upstream, state.get("blocking", []))
-        if not merged:  # nothing new in the base, so test the same commit again
-            return self.start_tests(n, state)
-        return self.post_state(n, {**state, "phase": "refreshing"},
-                               f"🔄 The upstream PRs this PR waited for are closed ({closed}). Merged the latest "
-                               f"`{BASE_BRANCH}` into this PR; round {state['round']} runs again on it.")
 
     def wait_or_give_up(self, pr, state, results, errors, reason):
         finished = max(parse_iso(s["updated_at"]) for s in results.values())
@@ -882,8 +782,6 @@ class Verifier:
             return self.poll(pr, state)
         if phase == "fixing":
             return self.check_feedback(pr, state, run)
-        if phase == "blocked-upstream":
-            return self.check_blockers(pr, state)
         return f"#{n}: {phase}"
 
 

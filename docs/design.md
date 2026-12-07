@@ -32,7 +32,7 @@ flowchart LR
   A -- "high-confidence fix-candidate" --> CA
   I -- "human adds ready-for-fix" --> F --> CA
   CA --> V
-  V -- "failures, up to 5 rounds" --> CA
+  V -- "failures, up to 3 rounds" --> CA
   V -- "prow-verified" --> UP
 ```
 
@@ -192,7 +192,7 @@ first instead of racing it or replacing another waiting run (the default keeps o
 covers every open Copilot PR anyway.
 
 **Watching.** Scheduled runs can't be relied on to notice Prow results: GitHub fired the 20-minute schedule once in
-16 hours. So while any PR is in `pushed`, `testing`, `fixing`, or `refreshing`, or Copilot is working, the run checks
+16 hours. So while any PR is in `pushed`, `testing`, or `fixing`, or Copilot is working, the run checks
 again every 5 minutes for up to 5.5 hours, then dispatches a fresh run to continue, at most 3 times (about 22 hours).
 The schedule stays as a last resort.
 
@@ -200,11 +200,9 @@ The schedule stays as a last resort.
 |---|---|---|
 | `pushed` | New code on the fork PR: squashed onto `sigwin-verify/pr-N` and force-pushed to an existing draft, but GitHub doesn't show the new head within 60 seconds | Post `/test` once the draft's head is the squashed commit, because Prow tests whatever head it reads when it handles `/test` |
 | `testing` | `/test` posted on a new or updated draft | Poll the presubmit statuses on the squashed commit; a status counts only if updated after the request |
-| `passed` | Every requested job is green | Label `prow-verified`; comment on the issue; `github-actions[bot]` mentions the owner on the fork PR. A later round removes the label first. |
-| `fixing` | Any failing test other than those with an open upstream fix, round < 5 | `@copilot` comment listing the target, new, and also-on-`master` failures with excerpts, and the tests to leave alone; Copilot's next push starts the next round. A session that ends without new code, or no change within 3 hours, hands over to a human. |
-| `needs-human` | The change touches files other than Go source (unless the fork owner added `verify-any-files`), round 5 fails, merging the new base conflicts, a job fails twice without test results, results stay unreadable for 2 hours, or Copilot stops changing the code | Label `needs-human`; `github-actions[bot]` mentions the owner on the fork PR; the upstream draft stays open |
-| `blocked-upstream` | Only tests that also fail on `master` and have an open upstream PR still fail | No round used, no feedback. Each later run checks those PRs; once all are closed, it fast-forwards `sigwin-ci-base` and merges it into Copilot's branch |
-| `refreshing` | The base was merged into Copilot's branch | The next check squashes and tests again under the same round number |
+| `passed` | No target or new failure | Label `prow-verified`; comment on the issue; `github-actions[bot]` mentions the owner on the fork PR. A later round removes the label first. |
+| `fixing` | Target or new failures, round < 3 | `@copilot` comment with excerpts; Copilot's next push starts the next round. A session that ends without new code, or no change within 3 hours, hands over to a human. |
+| `needs-human` | The change touches files other than Go source (unless the fork owner added `verify-any-files`), round 3 fails, a job fails twice without test results, results stay unreadable for 2 hours, or Copilot stops changing the code | Label `needs-human`; `github-actions[bot]` mentions the owner on the fork PR; the upstream draft stays open |
 | `queued` | 3 verification drafts already open upstream, counting those opened earlier in the same run | Retried each run without new comments |
 | `no-issue`, `no-presubmit`, `upstream-closed` | The PR has no linked issue, no tab has a presubmit, or a human closed the draft | Stop |
 
@@ -218,19 +216,14 @@ signature code: unit jobs record one JUnit case per package, so each case is spl
 `--- FAIL:` lines, read in full rather than at the collector's 20 KB cap. A failing test is a target when its case
 carries one of the issue's `Signatures:` or it is the same test, pre-existing when the latest periodic build of the
 job's tabs fails the same test, and new otherwise, so a new failure can't hide in a package that already fails.
+A package that fails without naming a test, such as a panic, is new unless the periodic build fails the same way.
 
-**Strict pass.** A round passes only when every requested job is green, so `prow-verified` always means an all-green
-Prow run. Pre-existing failures therefore go to Copilot too; a fix that leaves the job red can't pass even if its own
-test is fixed. The one exception is a pre-existing failure that an open `kubernetes/kubernetes` PR already fixes: the PR names the
-test in its title or description, and changes files in the test's own package directory (`test/e2e` for e2e tests);
-our own draft is excluded. Merely mentioning a test isn't enough: kubernetes/kubernetes#142372 lists
-`TestGenerateAPIPodStatusSwapEnforcement` as a known failure but only changes `pkg/kubelet/userns`. Package-level
-failures without test names are never looked up, since a bare name like `kubelet` matches hundreds of PRs. Copilot
-is told to leave such a test, and if nothing else fails the PR waits in `blocked-upstream` rather than duplicating
-someone else's fix or using up rounds. Each test can block a PR only once: if it still fails after its upstream PR
-closes, it goes to Copilot, so a PR can't wait on a chain of unrelated PRs without using rounds. The cost is
-that one issue's PR may grow into several fixes, which the author may have to split before review, and the round
-limit is 5 instead of 3 to allow for that.
+**Scoped pass.** A round passes when no target or new failure remains, so a pass can leave the Prow job red; the
+pass comment names the pre-existing tests so the ❌ isn't mistaken for the change. Each pre-existing failure is
+another issue's job. An all-green rule was tried and dropped: the Windows presubmits are `optional: true` upstream,
+so green isn't required to merge; it turned each fix into "fix everything broken in the job", with Copilot fixing
+untriaged tests from a `--- FAIL:` line alone; and it made parallel fixes in one job depend on each other, which needed
+upstream-fix detection and could deadlock (two drafts each waiting on the other) or duplicate fixes.
 
 **Kubernetes rules.** The community's
 [AI guidance](https://github.com/kubernetes/community/blob/master/contributors/guide/contributing.md#ai-guidance)

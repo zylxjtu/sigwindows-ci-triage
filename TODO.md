@@ -47,11 +47,12 @@
       Copilot session ended, but GitHub held the run (`action_required`) because Copilot triggered it. The fix and
       triage workflows now start the watcher with `GH_AW_AGENT_TOKEN` just before assigning Copilot, the watcher
       waits for Copilot's PR, and the trigger is gone.
-- [x] **Strict pass rule.** A round passes only when every requested job is green; every failing test goes to Copilot
-      except those with an open upstream fix, which put the PR in `blocked-upstream` instead; 5 rounds.
+- [x] **Strict pass rule, then back to the scoped rule.** An all-green rule (with `blocked-upstream` for failures that
+      had an open upstream fix, 5 rounds) was built and dropped before it ran live: the Windows presubmits are
+      optional upstream, it grew each PR into unrelated fixes, and parallel fixes in one job could deadlock or
+      duplicate each other. A round passes again when the issue's failures are fixed and nothing new fails; 3 rounds.
 - [ ] **Watch the first automatic start** on the next `ready-for-fix` or live triage assignment: the watcher starts
       before Copilot is assigned and picks up the PR without a manual run.
-- [ ] **Watch the first `blocked-upstream` PR** through the base merge and re-test.
 - [ ] **Verify fixes in the other forks** through `windows-testing` and `cluster-api-provider-azure` presubmits, with
       their own tab mapping.
 
