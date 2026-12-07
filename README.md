@@ -80,6 +80,7 @@ flowchart LR
 |---|---|---|
 | Repository | `zylxjtu/kubernetes` | `kubernetes/kubernetes` |
 | From → into | `copilot/<fix>` → `sigwin-ci-base` | `zylxjtu:sigwin-verify/pr-N` → `master` |
+| Title | Copilot's title with `[fork] ` in front | Copilot's title |
 | Commits | Copilot's: "Initial plan" plus one or more per round | One squashed commit, authored by you, with a placeholder message |
 | Purpose | Where Copilot works and receives `@copilot` feedback | Runs Prow, which only tests upstream PRs; becomes the PR you submit |
 
@@ -218,7 +219,8 @@ each open Copilot PR in `zylxjtu/kubernetes` that targets `sigwin-ci-base`:
    Kubernetes' [AI guidance](https://github.com/kubernetes/community/blob/master/contributors/guide/contributing.md#ai-guidance)
    allows neither AI co-authors nor AI-written commit messages.
 2. **Draft.** It opens one draft PR from that branch in `kubernetes/kubernetes`, or reuses it in later rounds. The
-   description has `/hold`, `/uncc` (Prow's reviewer assignment skips descriptions with `/cc` or `/uncc`, so no
+   draft takes the fork PR's title as Copilot wrote it, and the fork PR gets `[fork] ` in front; both are set again
+   each round, because Copilot may retitle its PR. The description has `/hold`, `/uncc` (Prow's reviewer assignment skips descriptions with `/cc` or `/uncc`, so no
    reviewer is pinged), `/kind failing-test`, `/sig windows`, links to the TestGrid tabs, the fork PR, and the issue,
    and the AI disclosure the guidance requires. Draft PRs get no automatic presubmits in `kubernetes/kubernetes`.
 3. **Test.** It finds the issue through the PR's closing reference (Copilot ends its description with `Fixes` and
@@ -283,8 +285,9 @@ zylxjtu/kubernetes#1 after an 8-minute Copilot session). Steps 3 to 6 run once `
 3. **Round 1 starts.** When the session ends, the fork's wrapper runs `prow_verify.py`:
    - The guard passes: only a Go test file changed.
    - The PR's code becomes one commit on `sigwin-verify/pr-1`.
-   - **PR 2** opens in `kubernetes/kubernetes`: `WIP: verify a SIG Windows CI fix for windows-unit-master`, a draft
-     with `/hold` and `/uncc`, and no reviewers.
+   - **PR 2** opens in `kubernetes/kubernetes` with PR 1's title, `Fix Windows infeasible resize metric expectation`:
+     a draft with `/hold` and `/uncc`, and no reviewers. PR 1 becomes
+     `[fork] Fix Windows infeasible resize metric expectation`.
    - It comments `/test pull-kubernetes-unit-windows-master` there.
    - PR 1 gets a comment: "🔄 Round 1 of 3: testing this PR as one commit on the upstream draft …".
 4. **Prow runs the job.** The presubmit creates a Windows Server 2022 VM in Azure and runs the full unit suite, about
@@ -309,7 +312,7 @@ zylxjtu/kubernetes#1 after an 8-minute Copilot session). Steps 3 to 6 run once `
       git push --force https://github.com/zylxjtu/kubernetes HEAD:sigwin-verify/pr-1
       ```
 
-   4. Edit PR 2: give it a real title, fill in the PR template, remove the `/uncc` line from the description, and keep
+   4. Edit PR 2: check the title, fill in the PR template, remove the `/uncc` line from the description, and keep
       the AI disclosure.
    5. Comment `/hold cancel`, then mark PR 2 ready for review. Prow requests two reviewers then and starts the
       always-run presubmits. The Windows job's result stays on the old commit, so comment

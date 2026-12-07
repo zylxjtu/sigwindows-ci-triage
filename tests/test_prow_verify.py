@@ -151,6 +151,10 @@ class HelpersTest(unittest.TestCase):
         self.assertFalse(pv.Verifier.copilot_busy(wip, {"status": "completed"}))
         self.assertTrue(pv.Verifier.copilot_busy(PR, {"status": "in_progress"}))
 
+    def test_titles_drop_copilot_and_fork_markers(self):
+        for title in ("Fix it", "[WIP] Fix it", "[fork] Fix it", "[WIP] [fork] Fix it", "[fork][WIP]Fix it"):
+            self.assertEqual(pv.fix_title(title), "Fix it")
+
     def test_jobs_cover_mapped_tabs_and_report_the_rest(self):
         tabs = pv.issue_tabs(ISSUE_BODY + " https://testgrid.k8s.io/sig-windows-signal#capz-windows-master-hyperv")
         jobs, unmapped = pv.jobs_for_tabs(tabs, {"windows-unit-master": [JOB]})
@@ -167,6 +171,8 @@ class VerifierTest(unittest.TestCase):
         self.assertIn(("POST", f"/repos/{FORK}/git/refs", {"ref": f"refs/heads/{pv.VERIFY_PREFIX}1", "sha": "s" * 40}),
                       fake.writes)
         draft = next(b for m, p, b in fake.writes if p == f"/repos/{UPSTREAM}/pulls")
+        self.assertEqual(draft["title"], "Fix it")
+        self.assertIn(("PATCH", f"/repos/{FORK}/pulls/1", {"title": "[fork] Fix it"}), fake.writes)
         self.assertTrue(draft["draft"])
         self.assertEqual(draft["head"], f"me:{pv.VERIFY_PREFIX}1")
         for line in ("/uncc", "/hold", "assistance of generative AI"):
@@ -270,13 +276,14 @@ class VerifierTest(unittest.TestCase):
 
 
     def test_reused_draft_gets_tests_only_after_it_shows_the_new_commit(self):
-        upstream = {"number": 99, "state": "open", "html_url": TESTING["upstream_url"]}
+        upstream = {"number": 99, "state": "open", "html_url": TESTING["upstream_url"], "title": "Old title"}
         state = {**TESTING, "phase": "fixing", "head": "o" * 40, "tree": "u" * 40}
         fake = FakeGitHub(comments=[marker_comment(state)], upstream=upstream, ref_exists=True, upstream_head="o" * 40)
         verifier(fake).handle(PR)
         self.assertIn(("PATCH", f"/repos/{FORK}/git/refs/heads/{pv.VERIFY_PREFIX}1", {"sha": "s" * 40, "force": True}),
                       fake.writes)
         self.assertEqual(fake.posted(f"/repos/{UPSTREAM}/issues/99/comments"), [])
+        self.assertIn(("PATCH", f"/repos/{UPSTREAM}/pulls/99", {"title": "Fix it"}), fake.writes)
         self.assertEqual((fake.state()["phase"], fake.state()["round"]), ("pushed", 2))
         fake = FakeGitHub(comments=[marker_comment(fake.state())])
         verifier(fake).handle(PR)

@@ -40,6 +40,8 @@ ANY_FILES_LABEL = "verify-any-files"
 # Go files here are tools and scripts that CI runs, or code that isn't ours to change.
 GUARDED_PREFIXES = (".github/", "build/", "cluster/", "hack/", "third_party/", "vendor/")
 MAX_COMPARE_FILES = 300  # the compare API lists at most this many files
+FORK_TITLE_PREFIX = "[fork] "
+TITLE_PREFIX_RE = re.compile(r"^(\s*\[(?:WIP|fork)\]\s*)+", re.I)
 RETEST_LIMIT = 1
 STUCK_HOURS = 6
 READ_GRACE_HOURS = 2
@@ -199,6 +201,11 @@ def unverifiable_files(files):
             if path and (not path.endswith(".go") or path.startswith(GUARDED_PREFIXES)) and path not in risky:
                 risky.append(path)
     return risky
+
+
+def fix_title(title):
+    """Copilot's PR title without its "[WIP]" marker or our "[fork]" one: the title of the upstream draft."""
+    return TITLE_PREFIX_RE.sub("", title or "").strip()
 
 
 def test_key(f):
@@ -473,6 +480,15 @@ class Verifier:
             self.gh.write("POST", f"/repos/{self.fork}/git/refs", {"ref": f"refs/{ref}", "sha": sha})
         return sha
 
+    def sync_titles(self, pr, upstream, title, created):
+        """The upstream draft carries the fix's title; the fork PR keeps it with a marker. Copilot may retitle its PR
+        in any round, so both are set again each round."""
+        if not created and upstream.get("title") != title:
+            self.gh.write("PATCH", f"/repos/{self.upstream}/pulls/{upstream['number']}", {"title": title})
+        fork_title = FORK_TITLE_PREFIX + title
+        if pr["title"] != fork_title:
+            self.gh.write("PATCH", f"/repos/{self.fork}/pulls/{pr['number']}", {"title": fork_title})
+
     def request_tests(self, upstream_n, jobs):
         c = self.gh.write("POST", f"/repos/{self.upstream}/issues/{upstream_n}/comments",
                           {"body": "\n".join(f"/test {j}" for j in jobs)}, fake={"created_at": iso(utc_now())})
@@ -532,14 +548,15 @@ class Verifier:
         self.unlabel(pr, "needs-human")
         squash = self.squash(pr, tree, compare["merge_base_commit"]["sha"])
         created = not upstream
+        title = fix_title(pr["title"]) or f"Fix SIG Windows CI failures in {', '.join(tabs)}"
         if created:
-            title = f"WIP: verify a SIG Windows CI fix for {', '.join(tabs)}"
             upstream = self.gh.write("POST", f"/repos/{self.upstream}/pulls", {
                 "title": title, "head": f"{self.owner}:{branch}", "base": "master", "draft": True,
                 "maintainer_can_modify": False,
                 "body": upstream_body(self.fork, pr, self.issue_repo, issue, tabs, self.dashboard),
             }, fake={"number": 0, "html_url": f"https://github.com/{self.upstream}/pull/(dry-run)"})
             self.open_count += 1
+        self.sync_titles(pr, upstream, title, created)
         new = {
             "phase": "pushed", "round": rnd + 1, "head": head, "tree": tree, "squash": squash,
             "upstream": upstream["number"], "upstream_url": upstream["html_url"], "issue": issue["number"],
