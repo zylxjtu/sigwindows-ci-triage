@@ -49,6 +49,16 @@
       `GH_AW_AGENT_TOKEN` when they assign Copilot; the script waits up to 30 minutes for Copilot's PR to appear; a
       watcher exits at once if another is running; remove the `workflow_run` trigger. Until then, start the wrapper
       by hand after Copilot's first session.
+- [ ] **Strict pass rule (implement with option A).** A round passes only when every requested Prow job is green, so
+      `prow-verified` always means an all-green run. Details agreed on Dec 7:
+  - Feedback to Copilot lists every failing test in three groups: still failing (target), new, and also failing on
+    `master`. All must be fixed, each with the smallest change, without skipping or weakening tests.
+  - `MAX_ROUNDS` goes from 3 to 5.
+  - A failing test that already has an open upstream PR (for example #142372 for
+    `TestGenerateAPIPodStatusSwapEnforcement`) is left alone: Copilot is told not to fix it.
+  - If only such tests still fail, the PR enters a `blocked-upstream` phase: no round is used and no feedback is
+    sent. A later watcher checks those upstream PRs; once they merge, it merges the latest `sigwin-ci-base` into
+    Copilot's branch with GitHub's merge API (a conflict goes to `needs-human`), squashes again, and re-runs `/test`.
 - [ ] **Verify fixes in the other forks** through `windows-testing` and `cluster-api-provider-azure` presubmits, with
       their own tab mapping.
 
