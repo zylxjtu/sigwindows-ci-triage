@@ -181,6 +181,15 @@ each open Copilot PR in `zylxjtu/kubernetes` that targets `sigwin-ci-base`:
    - **Round 3 fails, or Copilot stops changing the code:** the fork PR gets `needs-human`, and the upstream draft
      stays open.
 
+   On a pass or a handover, `github-actions[bot]` also comments on the fork PR and mentions you. Everything else is
+   posted with your token, and GitHub never notifies you about your own comments.
+
+**How each side learns about the other.** Nothing is pushed to the script; it checks. The wrapper starts when a Copilot
+session ends and every 20 minutes, compares the fork PR's head with the one in its marker to spot new code, and reads
+Prow's results as commit statuses on the draft's commit. Events in `kubernetes/kubernetes` can't start workflows in
+the fork, so a finished presubmit is noticed on the next scheduled run, usually within 20 minutes. Copilot learns of
+failures through the `@copilot` comment.
+
 The state of each PR is a hidden marker in the last status comment on the fork PR, written as the fork owner. At most
 3 verification drafts are open upstream at once. Without the `SIGWIN_UPSTREAM_TOKEN` secret the workflow only reads
 and logs what it would write. To submit a verified fix: review the change, rewrite the commit message, remove the

@@ -186,9 +186,9 @@ demand. It is a deterministic state machine per fork PR; Copilot only writes fix
 |---|---|---|
 | `pushed` | New code on the fork PR: squashed onto `sigwin-verify/pr-N` and force-pushed to an existing draft, but GitHub doesn't show the new head within 60 seconds | Post `/test` once the draft's head is the squashed commit, because Prow tests whatever head it reads when it handles `/test` |
 | `testing` | `/test` posted on a new or updated draft | Poll the presubmit statuses on the squashed commit; a status counts only if updated after the request |
-| `passed` | No target or new failure | Label `prow-verified`; comment on the issue. A later round removes the label first. |
+| `passed` | No target or new failure | Label `prow-verified`; comment on the issue; `github-actions[bot]` mentions the owner on the fork PR. A later round removes the label first. |
 | `fixing` | Target or new failures, round < 3 | `@copilot` comment with excerpts; Copilot's next push starts the next round. A session that ends without new code, or no change within 3 hours, hands over to a human. |
-| `needs-human` | The change touches files other than Go source (unless the fork owner added `verify-any-files`), round 3 fails, a job fails twice without test results, results stay unreadable for 2 hours, or Copilot stops changing the code | Label `needs-human`; the upstream draft stays open |
+| `needs-human` | The change touches files other than Go source (unless the fork owner added `verify-any-files`), round 3 fails, a job fails twice without test results, results stay unreadable for 2 hours, or Copilot stops changing the code | Label `needs-human`; `github-actions[bot]` mentions the owner on the fork PR; the upstream draft stays open |
 | `queued` | 3 verification drafts already open upstream, counting those opened earlier in the same run | Retried each run without new comments |
 | `no-issue`, `no-presubmit`, `upstream-closed` | The PR has no linked issue, no tab has a presubmit, or a human closed the draft | Stop |
 

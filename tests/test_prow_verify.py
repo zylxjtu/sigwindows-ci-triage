@@ -89,9 +89,18 @@ TESTING = {"phase": "testing", "round": 1, "head": HEAD, "tree": TREE, "squash":
            "requested": {JOB: "2026-12-07T01:00:00Z"}, "retests": {}}
 
 
-def verifier(fake):
+class FakeNotifier:
+    def __init__(self):
+        self.bodies = []
+
+    def write(self, method, path, body=None, fake=None):
+        assert (method, path) == ("POST", f"/repos/{FORK}/issues/1/comments"), path
+        self.bodies.append(body["body"])
+
+
+def verifier(fake, notifier=None):
     return pv.Verifier(fake, FORK, ISSUES, {"windows-unit-master": [JOB]}, "sig-windows-signal", UPSTREAM,
-                       log=lambda *_: None, sleep=lambda *_: None)
+                       log=lambda *_: None, sleep=lambda *_: None, notifier=notifier)
 
 
 def at(text):
@@ -173,8 +182,10 @@ class VerifierTest(unittest.TestCase):
         self.assertEqual(fake.writes, [])
 
     def test_pass_labels_the_pr_and_reports_on_the_issue(self):
-        fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("success")])
-        verifier(fake).handle(PR)
+        fake, bot = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("success")]), FakeNotifier()
+        verifier(fake, bot).handle(PR)
+        self.assertEqual(len(bot.bodies), 1)
+        self.assertTrue(bot.bodies[0].startswith("@me ✅"))
         self.assertIn(("POST", f"/repos/{FORK}/issues/1/labels", {"labels": ["prow-verified"]}), fake.writes)
         self.assertEqual(len(fake.posted(f"/repos/{ISSUES}/issues/7/comments")), 1)
         self.assertEqual(fake.state()["phase"], "passed")
@@ -202,11 +213,12 @@ class VerifierTest(unittest.TestCase):
 
     def test_failure_on_the_last_round_needs_a_human(self):
         state = {**TESTING, "round": pv.MAX_ROUNDS}
-        fake = FakeGitHub(comments=[marker_comment(state)], statuses=[status("failure")])
+        fake, bot = FakeGitHub(comments=[marker_comment(state)], statuses=[status("failure")]), FakeNotifier()
         with mock.patch.object(pv, "presubmit_failures", return_value=([failure("cache", "eeeeeeeeeeee")],
                                                                        {"errors": [], "missing": []})), \
                 mock.patch.object(pv, "periodic_failures", return_value=([], [], [])):
-            verifier(fake).handle(PR)
+            verifier(fake, bot).handle(PR)
+        self.assertTrue(bot.bodies[0].startswith("@me ⛔"))
         self.assertIn(("POST", f"/repos/{FORK}/issues/1/labels", {"labels": ["needs-human"]}), fake.writes)
         self.assertEqual(fake.state()["phase"], "needs-human")
         self.assertFalse(any(p == f"/repos/{UPSTREAM}/pulls" for _, p, _ in fake.writes))

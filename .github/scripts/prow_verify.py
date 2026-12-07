@@ -339,8 +339,11 @@ def feedback_body(rnd, upstream_url, split, fixed, notes):
 
 
 class Verifier:
-    def __init__(self, gh, fork, issue_repo, mapping, dashboard, upstream, log=print, sleep=time.sleep):
+    def __init__(self, gh, fork, issue_repo, mapping, dashboard, upstream, log=print, sleep=time.sleep, notifier=None):
         self.gh, self.fork, self.issue_repo, self.mapping = gh, fork, issue_repo, mapping
+        # Posts as github-actions[bot]: GitHub never notifies people about their own comments, and everything
+        # else is posted with the owner's token.
+        self.notifier = notifier
         self.dashboard, self.upstream, self.log, self.sleep = dashboard, upstream, log, sleep
         self.owner = fork.split("/")[0]
         self.reset = False
@@ -351,6 +354,14 @@ class Verifier:
     def post_state(self, n, state, text):
         self.gh.write("POST", f"/repos/{self.fork}/issues/{n}/comments", {"body": f"{text}\n\n{render_marker(state)}"})
         return f"#{n}: {state.get('phase')} — {text.splitlines()[0][:160]}"
+
+    def notify(self, n, text):
+        if not self.notifier:
+            return
+        try:
+            self.notifier.write("POST", f"/repos/{self.fork}/issues/{n}/comments", {"body": f"@{self.owner} {text}"})
+        except GitHubError as e:  # the result is already recorded; a missed notification must not fail the run
+            self.log(f"#{n}: notification failed: {e}")
 
     def label(self, repo, n, name):
         self.gh.write("POST", f"/repos/{repo}/issues/{n}/labels", {"labels": [name]})
@@ -609,12 +620,15 @@ class Verifier:
         self.gh.write("POST", f"/repos/{self.issue_repo}/issues/{state['issue']}/comments", {
             "body": f"Verified upstream in round {state['round']}: {detail} Fix: https://github.com/{self.fork}/pull/{n}, "
                     f"upstream draft: {state['upstream_url']}."})
-        return self.post_state(n, {**state, "phase": "passed"}, "\n".join([
+        result = self.post_state(n, {**state, "phase": "passed"}, "\n".join([
             f"✅ Round {state['round']}: {detail}",
             "",
             f"The upstream draft {state['upstream_url']} stays on hold. To submit it: review the change, rewrite the "
             "commit message, remove the `/uncc` line and the hold, then mark it ready for review.",
         ]))
+        self.notify(n, f"✅ Verification passed in round {state['round']}. The upstream draft "
+                       f"{state['upstream_url']} is waiting for you.")
+        return result
 
     def give_up(self, pr, state, issue_n, reason):
         n = pr["number"]
@@ -624,9 +638,11 @@ class Verifier:
         self.gh.write("POST", f"/repos/{self.issue_repo}/issues/{issue_n}/comments", {
             "body": f"Automatic fixing stopped: {reason} Fix: https://github.com/{self.fork}/pull/{n}"
                     + (f", upstream draft: {upstream} (kept open)." if upstream else ".")})
-        return self.post_state(n, {**state, "phase": "needs-human"},
-                               f"⛔ Stopping automatic verification: {reason} A human needs to take over."
-                               + (f" The upstream draft {upstream} stays open." if upstream else ""))
+        result = self.post_state(n, {**state, "phase": "needs-human"},
+                                 f"⛔ Stopping automatic verification: {reason} A human needs to take over."
+                                 + (f" The upstream draft {upstream} stays open." if upstream else ""))
+        self.notify(n, f"⛔ Automatic verification stopped and needs you: {reason}")
+        return result
 
     # --- driver ------------------------------------------------------------------------------------------
 
@@ -676,7 +692,9 @@ def main():
         token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     config = json.loads(Path(args.mapping).read_text())
     gh = GitHub(token, dry_run=dry_run)
-    v = Verifier(gh, args.fork, args.issue_repo, config["tabs"], args.dashboard, config["upstream"])
+    bot_token = os.environ.get("GITHUB_TOKEN")
+    notifier = GitHub(bot_token, dry_run=dry_run) if bot_token else None
+    v = Verifier(gh, args.fork, args.issue_repo, config["tabs"], args.dashboard, config["upstream"], notifier=notifier)
 
     prs = [gh.get(f"/repos/{args.fork}/pulls/{args.pr}")] if args.pr else v.copilot_prs()
     lines, failed = [], False

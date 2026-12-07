@@ -26,7 +26,7 @@ permissions:
   contents: read
   actions: read
   issues: read
-  pull-requests: read
+  pull-requests: write  # github-actions[bot] comments on Copilot's PR when verification finishes, to notify you
 
 concurrency:
   group: sigwin-prow-verify
