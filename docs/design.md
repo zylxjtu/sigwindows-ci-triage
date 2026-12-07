@@ -135,7 +135,9 @@ Clusters sort by priority, then widest impact.
 ### Agent
 
 - Works through clusters in order: all priority-1 root causes before any priority-2 ones.
-- Merges clusters that share a root cause.
+- Merges clusters only on evidence of one root cause (the same test, error text, or failing source line), never on a
+  shared area: the Dec 6 staged run merged 4 unrelated kubelet-area unit failures into one low-confidence
+  `needs-human` issue, and one of them turned out to be an independent fix (issue #2).
 - Comments on a tracked issue instead of creating a new one, and links upstream issues instead of repeating their
   analysis.
 - Creates at most 5 issues per run, priority 1 first. Failures it doesn't reach stay untriaged for later runs.

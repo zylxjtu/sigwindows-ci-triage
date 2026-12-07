@@ -135,9 +135,13 @@ runbook URLs only when you need more than the collected excerpts.
    no `finished.json`); `truncated_failures` counts failed cases beyond those collected. Never treat
    missing data as passing.
 2. Work through `clusters` in order: every priority-1 cluster before any priority-2 cluster, then widest
-   impact first. Priority-1 tabs are listed in `.github/sigwin-priorities.json`. Merge clusters that share one root cause, for example the same
-   test failing the same way on several release branches, or several jobs hitting the Prow timeout for
-   the same reason. A merged root cause takes the highest priority of its clusters.
+   impact first. Priority-1 tabs are listed in `.github/sigwin-priorities.json`. Merge clusters only when
+   the evidence shows one root cause: the same test failing the same way on several tabs or release
+   branches, the same error text, the same failing source line, or several jobs hitting the Prow timeout
+   for the same reason. A shared feature, package area, or SIG is not evidence, and neither is a guess
+   that failures are probably related: keep those clusters as separate root causes and investigate each
+   on its own, because a merged issue is only as confident as its weakest part and gets no automatic fix.
+   A merged root cause takes the highest priority of its clusters.
 3. For each root cause:
    - **Tracked here** (the cluster has `local_issues`, or an open local issue clearly describes it): add
      one comment with the new tabs, build links, any new evidence, and the new signature tokens. Do not
