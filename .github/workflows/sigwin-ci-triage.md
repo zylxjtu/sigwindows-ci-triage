@@ -41,6 +41,15 @@ steps:
       python3 .github/scripts/sync_fork_bases.py
       zylxjtu/kubernetes zylxjtu/windows-testing zylxjtu/test-infra zylxjtu/cluster-api-provider-azure
       --skip-if-staged .github/workflows/sigwin-ci-triage.md
+  # Started before the agent assigns Copilot, because GitHub holds workflow runs that Copilot triggers. The watcher
+  # waits for Copilot's PR, then follows it through the upstream presubmits.
+  - name: Start the upstream verification watcher
+    timeout-minutes: 2
+    env:
+      GH_TOKEN: ${{ secrets.GH_AW_AGENT_TOKEN }}
+    run: >-
+      python3 .github/scripts/start_verify_watcher.py zylxjtu/kubernetes --wait-for-copilot 90
+      --skip-if-staged .github/workflows/sigwin-ci-triage.md
 safe-outputs:
   staged: true  # Preview only. Remove to let the workflow write to GitHub.
   create-issue:

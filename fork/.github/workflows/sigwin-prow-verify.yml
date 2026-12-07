@@ -2,10 +2,10 @@ name: SIG Windows upstream verify
 
 # Verifies Copilot fix PRs in this fork with the upstream SIG Windows presubmits. The logic lives in
 # zylxjtu/sigwindows-ci-triage (.github/scripts/prow_verify.py); this workflow only runs it.
+#
+# The triage and fix workflows start it, as the token owner, just before they assign Copilot. It can't start when
+# Copilot's session ends: GitHub holds runs that Copilot triggers until a human approves them.
 on:
-  workflow_run:
-    workflows: ["Copilot cloud agent"]
-    types: [completed]
   # Last resort only: GitHub can delay frequent schedules on quiet repositories by hours. Watch mode below does the
   # waiting instead.
   schedule:
@@ -23,6 +23,9 @@ on:
         description: Log writes instead of making them
         type: boolean
         default: false
+      wait_for_copilot:
+        description: Minutes to wait for a new Copilot PR (set when started just before Copilot is assigned)
+        default: "0"
       chain:
         description: How many times this run was restarted to keep watching (set by the workflow itself)
         default: "0"
@@ -36,6 +39,7 @@ permissions:
 concurrency:
   group: sigwin-prow-verify
   cancel-in-progress: false
+  queue: max  # keep every waiting watcher; the default replaces a pending run with the next one
 
 jobs:
   verify:
@@ -60,9 +64,10 @@ jobs:
           PR: ${{ inputs.pr }}
           RESET: ${{ inputs.reset }}
           DRY_RUN: ${{ inputs.dry_run }}
+          WAIT_FOR_COPILOT: ${{ inputs.wait_for_copilot || '0' }}
         run: |
           # Keeps checking every 5 minutes while a PR waits on Copilot or Prow.
-          args=(--fork "$FORK" --watch-minutes 330)
+          args=(--fork "$FORK" --watch-minutes 330 --wait-for-copilot "$WAIT_FOR_COPILOT")
           if [ -n "$PR" ]; then args+=(--pr "$PR"); fi
           if [ "$RESET" = "true" ]; then args+=(--reset); fi
           if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
