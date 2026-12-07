@@ -149,10 +149,17 @@ runbook URLs only when you need more than the collected excerpts.
      step 5.
    - **Tracked upstream** (see `upstream_candidates` and `upstream_issues.json`): create a short local
      issue that links the upstream issue and adds only new evidence.
-   - **New**: investigate per the runbook and create one issue.
+   - **New**: investigate per the runbook, then create one issue. For a code cause (`test_failures`), read
+     the failing test at the tested commit from its `source` lines, then the code it calls, until you can
+     state what the test expects, what it got on Windows, and why. A confidence or label that rests on
+     source you did not read is not allowed. If the source can't be read (fetch errors), say so in the
+     issue and label it `needs-human`.
 
    Create at most 5 issues per run. Spend them on priority-1 root causes first, and use only the
-   slots left over for priority 2. Leave remaining root causes for the next run.
+   slots left over for priority 2. Leave remaining root causes for the next run. Investigate fully before
+   filing: if you can't do that for every root cause in this run, file fewer issues and leave the rest for
+   the next run. A shallow issue does lasting harm: later runs treat it as tracked and only add comments,
+   so its failure stays parked as `needs-human`.
 4. Issue format:
    - Title: the root cause in a few words, plus the affected job or test area.
    - Sections: Summary; Affected tabs and builds (one line per tab: its TestGrid link from `testgrid_url`, the Prow
@@ -197,7 +204,8 @@ runbook URLs only when you need more than the collected excerpts.
    - Skip forks whose status in `fork_bases.json` is `error`, and say so in the issue body or comment.
    - The fix instructions are configured in the workflow; do not repeat them.
 7. Record progress: use the `create` tool to write `/tmp/gh-aw/repo-memory/default/reported_tabs.json` as
-   `{"token": "{STATE_TOKEN}", "tabs": [...]}`. The token is `state_token` from `manifest.json`. List every tab
-   whose failures you reported in this run, as a new issue or a comment; leave out tabs you deferred. The next
-   run marks only the listed tabs as triaged, so deferred tabs come back. Do not change any other file in that
+   `{"token": "{STATE_TOKEN}", "tabs": [...]}`. The token is `state_token` from `manifest.json`. List a tab
+   only if every root cause in it was reported in this run, as a new issue or a comment; leave out tabs with
+   any root cause you deferred. The next run marks only the listed tabs as triaged, so deferred tabs come back,
+   and their already reported root causes then match their issues. Do not change any other file in that
    folder; memory is saved automatically after the run.
