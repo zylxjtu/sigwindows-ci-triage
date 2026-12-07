@@ -24,7 +24,7 @@ flowchart LR
     F["Fix workflow<br/>(manual: ready-for-fix label)"]
   end
   CA["3. Copilot coding agent<br/>draft PR in a fork"]
-  V["4. Upstream verification<br/>draft PR + /test, feedback to Copilot"]
+  V["4. Upstream verification<br/>Copilot code review, then draft PR + /test"]
   UP["5. Human marks the<br/>upstream PR ready"]
   TG --> C --> A --> I
   M --> C
@@ -32,7 +32,7 @@ flowchart LR
   A -- "high-confidence fix-candidate" --> CA
   I -- "human adds ready-for-fix" --> F --> CA
   CA --> V
-  V -- "failures, up to 3 rounds" --> CA
+  V -- "review comments (up to 3 reviews),<br/>failures (up to 3 rounds)" --> CA
   V -- "prow-verified" --> UP
 ```
 
@@ -41,7 +41,7 @@ flowchart LR
 | 1. Collect | Daily at 15:07 UTC (7:07 AM PST, 8:07 AM PDT), before the agent | Evidence files for each tab whose latest finished build failed and is untriaged |
 | 2. Triage | Copilot agent in the gh-aw sandbox | One issue per new root cause, or a comment on an existing one, labeled `fix-candidate`, `infra-flake`, or `needs-human` |
 | 3. Fix | Copilot coding agent, assigned by the triage run for up to 5 high-confidence `fix-candidate` issues, or by the fix workflow when a human adds `ready-for-fix` | Draft PR in the fork of the owning repository, based on current upstream |
-| 4. Verify | `prow_verify.py` from a workflow in the fork, started just before Copilot is assigned, watching while Copilot or Prow works | One quiet upstream draft PR per fix, the matching Windows presubmits, and `@copilot` feedback until they pass or 3 rounds are used |
+| 4. Verify | `prow_verify.py` from a workflow in the fork, started just before Copilot is assigned, watching while Copilot or Prow works | Copilot code review before each Prow round (up to 3), one quiet upstream draft PR per fix, the matching Windows presubmits, and feedback to Copilot as agent tasks until they pass or 3 rounds are used |
 | 5. Submit | Human | Reviews the verified change, rewrites the commit message, and marks the upstream draft ready |
 
 ## Components
@@ -195,16 +195,19 @@ first instead of racing it or replacing another waiting run (the default keeps o
 covers every open Copilot PR anyway.
 
 **Watching.** Scheduled runs can't be relied on to notice Prow results: GitHub fired the 20-minute schedule once in
-16 hours. So while any PR is in `pushed`, `testing`, or `fixing`, or Copilot is working, the run checks
+16 hours. So while any PR is in `reviewing`, `addressing-review`, `pushed`, `testing`, or `fixing`, or Copilot is
+working, the run checks
 again every 5 minutes for up to 5.5 hours, then dispatches a fresh run to continue, at most 3 times (about 22 hours).
 The schedule stays as a last resort.
 
 | Phase | Entered when | Next |
 |---|---|---|
-| `pushed` | New code on the fork PR: squashed onto `sigwin-verify/pr-N` and force-pushed to an existing draft, but GitHub doesn't show the new head within 60 seconds | Post `/test` once the draft's head is the squashed commit, because Prow tests whatever head it reads when it handles `/test` |
+| `reviewing` | New code on the fork PR whose tree hasn't been reviewed, fewer than 3 reviews so far | Wait for a Copilot code review newer than the last one; no inline comments starts the Prow round. A refused request (other than 409, already pending) or no review within 30 minutes starts the round with a note. |
+| `addressing-review` | The review has inline comments | Agent task with the comments; new code is reviewed again. A session that ends without new code, or no change within 3 hours, means Copilot declined: the code goes to Prow and the pass comment lists the open comments. |
+| `pushed` | New code on the fork PR, reviewed or out of reviews: squashed onto `sigwin-verify/pr-N` and force-pushed to an existing draft, but GitHub doesn't show the new head within 60 seconds | Post `/test` once the draft's head is the squashed commit, because Prow tests whatever head it reads when it handles `/test` |
 | `testing` | `/test` posted on a new or updated draft | Poll the presubmit statuses on the squashed commit; a status counts only if updated after the request |
 | `passed` | No target or new failure | Label `prow-verified`; comment on the issue; `github-actions[bot]` mentions the owner on the fork PR. A later round removes the label first. |
-| `fixing` | Target or new failures, round < 3 | `@copilot` comment with excerpts; Copilot's next push starts the next round. A session that ends without new code, or no change within 3 hours, hands over to a human. |
+| `fixing` | Target or new failures, round < 3 | Agent task with excerpts, and the same text on the fork PR; Copilot's next push is reviewed (while reviews remain), then starts the next round. A session that ends without new code, or no change within 3 hours, hands over to a human. |
 | `needs-human` | The change touches files other than Go source (unless the fork owner added `verify-any-files`), round 3 fails, a job fails twice without test results, results stay unreadable for 2 hours, or Copilot stops changing the code | Label `needs-human`; `github-actions[bot]` mentions the owner on the fork PR; the upstream draft stays open |
 | `queued` | 5 verification drafts already open upstream, counting those opened earlier in the same run | Retried each run without new comments |
 | `no-issue`, `no-presubmit`, `upstream-closed` | The PR has no linked issue, no tab has a presubmit, or a human closed the draft | Stop |
@@ -220,6 +223,17 @@ signature code: unit jobs record one JUnit case per package, so each case is spl
 carries one of the issue's `Signatures:` or it is the same test, pre-existing when the latest periodic build of the
 job's tabs fails the same test, and new otherwise, so a new failure can't hide in a package that already fails.
 A package that fails without naming a test, such as a panic, is new unless the periodic build fails the same way.
+
+**Code review and model separation.** Copilot code review (`POST /pulls/{n}/copilot-code-review`, Balanced) runs on
+the fork PR before each Prow round, while reviews remain, so a review fix is tested by the same round. Balanced uses
+only GPT models (three GPT-6.1 Sol reviewers and a GPT-6 Astra aggregator), and the coding agent is pinned to
+`claude-sonnet-5.5`: gh-aw's `assign-to-agent.model` for the first session, and agent tasks
+(`POST /agents/repos/{owner}/{repo}/tasks` with `model`, `head_ref`, and `base_ref`) for every follow-up, since an
+`@copilot` comment made through the API runs on Auto. Re-assigning Copilot to its own PR with a model doesn't start
+a session; the agent task does (tested on PR #2, which ran only `claude-sonnet-5.5`). The coding agent's built-in
+self-review also uses Copilot code review, but it skips small changes, and PR #2's session ran none. Copilot's
+review runs are dynamic runs on the PR's branch too, so busy detection counts only runs under
+`dynamic/copilot-swe-agent/`. The reviewer's verdict line is ignored: before Prow it always lacks Windows CI.
 
 **Scoped pass.** A round passes when no target or new failure remains, so a pass can leave the Prow job red; the
 pass comment names the pre-existing tests so the ❌ isn't mistaken for the change. Each pre-existing failure is

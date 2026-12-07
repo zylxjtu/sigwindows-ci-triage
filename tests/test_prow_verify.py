@@ -21,12 +21,15 @@ def marker_comment(state, login="me"):
 
 class FakeGitHub:
     def __init__(self, comments=(), busy=False, open_drafts=0, upstream=None, statuses=(), ref_exists=False,
-                 labels=(), upstream_head=None, run_created="2026-12-07T00:00:00Z", files=None, events=()):
+                 labels=(), upstream_head=None, run_created="2026-12-07T00:00:00Z", files=None, events=(),
+                 reviews=(), review_comments=None, task_state="completed", tasks_error=None, review_error=None):
         self.comments, self.busy, self.open = list(comments), busy, open_drafts
         self.upstream, self.statuses, self.ref_exists = upstream, list(statuses), ref_exists
         self.labels, self.upstream_head, self.run_created = list(labels), upstream_head, run_created
         self.files = files if files is not None else [{"filename": "pkg/kubelet/allocation/a_test.go"}]
         self.events = list(events)
+        self.reviews, self.review_comments = list(reviews), review_comments or {}
+        self.task_state, self.tasks_error, self.review_error = task_state, tasks_error, review_error
         self.writes = []
 
     def get(self, path):
@@ -36,7 +39,13 @@ class FakeGitHub:
             return {"head": {"sha": self.upstream_head or "s" * 40}}
         if "/actions/runs?" in path:
             status = "in_progress" if self.busy else "completed"
-            return {"workflow_runs": [{"status": status, "created_at": self.run_created}]}
+            # A finished code review run is newer than the coding agent's run, and must be ignored.
+            review_run = {"status": "completed", "created_at": "2026-12-08T00:00:00Z",
+                          "path": "dynamic/agents/copilot-pull-request-reviewer"}
+            agent_run = {"status": status, "created_at": self.run_created, "path": "dynamic/copilot-swe-agent/copilot"}
+            return {"workflow_runs": [review_run, agent_run]}
+        if path.startswith(f"/agents/repos/{FORK}/tasks/"):
+            return {"state": self.task_state}
         if path == f"/repos/{ISSUES}/issues/7":
             return {"number": 7, "body": ISSUE_BODY}
         if path == f"/repos/{FORK}/git/commits/{HEAD}":
@@ -58,6 +67,10 @@ class FakeGitHub:
     def get_all(self, path):
         if path == f"/repos/{FORK}/issues/1/events":
             return self.events
+        if path == f"/repos/{FORK}/pulls/1/reviews":
+            return self.reviews
+        if path.startswith(f"/repos/{FORK}/pulls/1/reviews/"):
+            return self.review_comments.get(int(path.split("/")[7]), [])
         assert path == f"/repos/{FORK}/issues/1/comments", path
         return self.comments
 
@@ -67,6 +80,14 @@ class FakeGitHub:
 
     def write(self, method, path, body=None, fake=None):
         self.writes.append((method, path, body))
+        if path == f"/agents/repos/{FORK}/tasks":
+            if self.tasks_error:
+                raise pv.GitHubError("refused", self.tasks_error)
+            return {"id": "task-1", "state": "queued"}
+        if path == f"/repos/{FORK}/pulls/1/copilot-code-review":
+            if self.review_error:
+                raise pv.GitHubError("refused", self.review_error)
+            return {"state": "PENDING"}
         if path.endswith("/git/commits"):
             return {"sha": "s" * 40}
         if path == f"/repos/{UPSTREAM}/pulls":
@@ -98,9 +119,10 @@ class FakeNotifier:
         self.bodies.append(body["body"])
 
 
-def verifier(fake, notifier=None):
+def verifier(fake, notifier=None, review_rounds=0):
+    # Code review is off unless a test turns it on, so the Prow tests start their round right away.
     return pv.Verifier(fake, FORK, ISSUES, {"windows-unit-master": [JOB]}, "sig-windows-signal", UPSTREAM,
-                       log=lambda *_: None, sleep=lambda *_: None, notifier=notifier)
+                       log=lambda *_: None, sleep=lambda *_: None, notifier=notifier, review_rounds=review_rounds)
 
 
 def at(text):
@@ -253,9 +275,22 @@ class VerifierTest(unittest.TestCase):
                 mock.patch.object(pv, "periodic_failures", return_value=(periodic, [], [])):
             verifier(fake).handle(PR)
         body = fake.posted(f"/repos/{FORK}/issues/1/comments")[-1]
-        self.assertTrue(body.startswith("@copilot "))
+        self.assertNotIn("@copilot", body)
         self.assertIn("**Still failing**", body)
-        self.assertEqual(fake.state()["phase"], "fixing")
+        task = next(b for m, p, b in fake.writes if p == f"/agents/repos/{FORK}/tasks")
+        self.assertEqual((task["model"], task["head_ref"], task["base_ref"]), (pv.CODING_MODEL, "copilot/fix", pv.BASE_BRANCH))
+        self.assertIn("**Still failing**", task["prompt"])
+        self.assertEqual((fake.state()["phase"], fake.state()["task"]), ("fixing", "task-1"))
+        # Without the agent tasks API, an @copilot comment still reaches Copilot, on the Auto model.
+        fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")], tasks_error=403)
+        with mock.patch.object(pv, "presubmit_failures", return_value=([failure("allocation", "aaaaaaaaaaaa")],
+                                                                       {"errors": [], "missing": []})), \
+                mock.patch.object(pv, "periodic_failures", return_value=(periodic, [], [])):
+            verifier(fake).handle(PR)
+        comments = fake.posted(f"/repos/{FORK}/issues/1/comments")
+        self.assertTrue(comments[0].startswith("@copilot The SIG Windows presubmits"))
+        self.assertIn("Auto model", comments[1])
+        self.assertIsNone(fake.state()["task"])
 
     def test_only_pre_existing_failures_count_as_a_pass(self):
         fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")])
@@ -349,6 +384,16 @@ class VerifierTest(unittest.TestCase):
         fake = FakeGitHub(comments=[marker_comment(state)], run_created="2026-12-07T03:05:00Z")
         verifier(fake).handle(PR)
         self.assertEqual(fake.state()["phase"], "needs-human")
+        # With an agent task, its state decides, even where the run alone would say the session ended.
+        tasked = {**state, "task": "task-1"}
+        fake = FakeGitHub(comments=[marker_comment(tasked)], task_state="in_progress", run_created="2026-12-07T03:05:00Z")
+        with at("2026-12-07T04:00:00Z"):
+            self.assertEqual(verifier(fake).handle(PR), "#1: waiting for Copilot")
+        fake = FakeGitHub(comments=[marker_comment(tasked)], task_state="completed")
+        with at("2026-12-07T04:00:00Z"):
+            verifier(fake).handle(PR)
+        self.assertEqual(fake.state()["phase"], "needs-human")
+        self.assertIn("ended its session", fake.posted(f"/repos/{FORK}/issues/1/comments")[-1])
 
     def test_drafts_opened_in_this_run_count_toward_the_limit(self):
         fake = FakeGitHub(open_drafts=pv.MAX_OPEN - 1)
@@ -361,6 +406,94 @@ class VerifierTest(unittest.TestCase):
         with mock.patch.object(pv.urllib.request, "urlopen", side_effect=TimeoutError("timed out")):
             with self.assertRaises(pv.GitHubError):
                 pv.GitHub("t").get("/user")
+
+    def test_new_code_is_reviewed_before_its_prow_round(self):
+        fake = FakeGitHub()
+        v = verifier(fake, review_rounds=3)
+        v.handle(PR)
+        self.assertIn(("POST", f"/repos/{FORK}/pulls/1/copilot-code-review", {"review_effort": "balanced"}), fake.writes)
+        self.assertFalse(any(p.startswith(f"/repos/{UPSTREAM}/") for _, p, _ in fake.writes))
+        reviewing = fake.state()
+        self.assertEqual((reviewing["phase"], reviewing["reviews"], reviewing["reviewed_tree"]), ("reviewing", 1, TREE))
+        self.assertTrue(v.waiting)
+        # An older Copilot review doesn't count; a new one without comments lets the round start.
+        old = {"id": 4, "user": {"login": pv.REVIEWER}}
+        fake = FakeGitHub(comments=[marker_comment({**reviewing, "review_after": 4})], reviews=[old])
+        self.assertIn("waiting for Copilot code review", verifier(fake, review_rounds=3).handle(PR))
+        fake = FakeGitHub(comments=[marker_comment(reviewing)], reviews=[old, {"id": 5, "user": {"login": pv.REVIEWER}}])
+        verifier(fake, review_rounds=3).handle(PR)
+        self.assertEqual(fake.posted(f"/repos/{UPSTREAM}/issues/99/comments"), [f"/test {JOB}"])
+        self.assertEqual((fake.state()["phase"], fake.state()["reviews"]), ("testing", 1))
+
+    def test_review_comments_go_to_copilot_with_the_pinned_model(self):
+        reviewing = {"phase": "reviewing", "head": HEAD, "issue": 7, "reviews": 1, "reviewed_tree": TREE,
+                     "review_after": 0, "review_requested_at": "2026-12-07T00:00:00Z", "open_review": []}
+        comment = {"path": "pkg/a_test.go", "line": 3, "body": "Compare against strconv.Quote(path).",
+                   "html_url": "https://github.com/me/kubernetes/pull/1#discussion_r1"}
+        review = {"id": 5, "user": {"login": pv.REVIEWER}}
+        fake = FakeGitHub(comments=[marker_comment(reviewing)], reviews=[review], review_comments={5: [comment]})
+        verifier(fake, review_rounds=3).handle(PR)
+        task = next(b for m, p, b in fake.writes if p == f"/agents/repos/{FORK}/tasks")
+        self.assertEqual((task["model"], task["head_ref"]), (pv.CODING_MODEL, "copilot/fix"))
+        for text in ("`pkg/a_test.go:3`", "strconv.Quote", "review 1 of 3"):
+            self.assertIn(text, task["prompt"])
+        self.assertNotIn("@copilot", fake.posted(f"/repos/{FORK}/issues/1/comments")[-1])
+        addressing = fake.state()
+        self.assertEqual((addressing["phase"], addressing["task"]), ("addressing-review", "task-1"))
+        self.assertFalse(any(p.startswith(f"/repos/{UPSTREAM}/") for _, p, _ in fake.writes))
+        # Copilot replied without changing the code: the code goes to Prow and the comment is left for the human.
+        fake = FakeGitHub(comments=[marker_comment(addressing)], task_state="completed")
+        verifier(fake, review_rounds=3).handle(PR)
+        tested = fake.state()
+        self.assertEqual((tested["phase"], tested["open_review"]), ("testing", [comment["html_url"]]))
+        fake = FakeGitHub(comments=[marker_comment(tested)], statuses=[status("success")])
+        verifier(fake, review_rounds=3).handle(PR)
+        passed = fake.posted(f"/repos/{FORK}/issues/1/comments")[-1]
+        self.assertIn("without changing the code", passed)
+        self.assertIn(comment["html_url"], passed)
+        # New code after the feedback is reviewed again.
+        fake = FakeGitHub(comments=[marker_comment({**addressing, "head": "o" * 40, "reviewed_tree": "u" * 40})])
+        verifier(fake, review_rounds=3).handle(PR)
+        self.assertEqual((fake.state()["phase"], fake.state()["reviews"]), ("reviewing", 2))
+
+    def test_review_is_skipped_when_used_up_or_unavailable(self):
+        fake = FakeGitHub(comments=[marker_comment({"reviews": 3, "reviewed_tree": "u" * 40})])
+        verifier(fake, review_rounds=3).handle(PR)
+        self.assertEqual(fake.state()["phase"], "testing")
+        self.assertFalse(any(p.endswith("/copilot-code-review") for _, p, _ in fake.writes))
+        fake = FakeGitHub(review_error=422)
+        verifier(fake, review_rounds=3).handle(PR)
+        self.assertEqual(fake.state()["phase"], "testing")
+        self.assertIn("unavailable", fake.state()["review_note"])
+        fake = FakeGitHub(review_error=409)  # already pending: wait for that one
+        verifier(fake, review_rounds=3).handle(PR)
+        self.assertEqual(fake.state()["phase"], "reviewing")
+        late = {"phase": "reviewing", "head": HEAD, "issue": 7, "reviews": 1, "reviewed_tree": TREE,
+                "review_after": 0, "review_requested_at": "2026-12-07T00:00:00Z"}
+        fake = FakeGitHub(comments=[marker_comment(late)])
+        with at("2026-12-07T00:31:00Z"):
+            verifier(fake, review_rounds=3).handle(PR)
+        self.assertEqual(fake.state()["phase"], "testing")
+        self.assertIn("didn't finish", fake.state()["review_note"])
+        # A later review replaces the note, so the pass comment doesn't claim that reviewed code went unreviewed.
+        fake = FakeGitHub(comments=[marker_comment({**fake.state(), "head": "o" * 40, "phase": "fixing",
+                                                    "reviewed_tree": "u" * 40, "tree": "u" * 40})])
+        verifier(fake, review_rounds=3).handle(PR)
+        self.assertEqual(fake.state()["phase"], "reviewing")
+        self.assertNotIn("review_note", fake.state())
+
+    def test_reset_replaces_a_closed_draft_even_after_a_review(self):
+        closed = {"number": 99, "state": "closed", "html_url": TESTING["upstream_url"], "title": "Fix it"}
+        fake = FakeGitHub(comments=[marker_comment({**TESTING, "phase": "upstream-closed"})], upstream=closed)
+        verifier(fake, review_rounds=3).handle(PR, reset=True)
+        reviewing = fake.state()
+        self.assertEqual((reviewing["phase"], reviewing["replace_draft"]), ("reviewing", 99))
+        # The next pass has no reset; the clean review still leads to a new draft instead of stopping.
+        fake = FakeGitHub(comments=[marker_comment(reviewing)], upstream=closed,
+                          reviews=[{"id": 5, "user": {"login": pv.REVIEWER}}])
+        verifier(fake, review_rounds=3).handle(PR)
+        self.assertTrue(any(m == "POST" and p == f"/repos/{UPSTREAM}/pulls" for m, p, _ in fake.writes))
+        self.assertEqual(fake.state()["phase"], "testing")
 
 
     def test_non_go_change_goes_to_a_human_unless_the_owner_allows_it(self):

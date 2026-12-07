@@ -53,6 +53,12 @@
       duplicate each other. A round passes again when the issue's failures are fixed and nothing new fails; 3 rounds.
 - [ ] **Watch the first automatic start** on the next `ready-for-fix` or live triage assignment: the watcher starts
       before Copilot is assigned and picks up the PR without a manual run.
+- [x] **Copilot code review before each Prow round.** Up to 3 reviews per PR at Balanced (GPT models); comments go
+      back to Copilot, and comments it declines are listed on pass. The coding agent is pinned to `claude-sonnet-5.5`,
+      with follow-ups as agent tasks so they keep that model. Tested by hand on PR #2: the review request and an agent
+      task with `head_ref` both work with the owner's OAuth token.
+- [ ] **Watch the first live review round**, including whether `SIGWIN_UPSTREAM_TOKEN` (classic, `public_repo`) may
+      request reviews and start agent tasks; the fork PR says so if either falls back.
 - [ ] **Verify fixes in the other forks** through `windows-testing` and `cluster-api-provider-azure` presubmits, with
       their own tab mapping.
 

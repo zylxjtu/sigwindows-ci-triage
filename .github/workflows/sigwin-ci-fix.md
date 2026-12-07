@@ -30,6 +30,9 @@ steps:
 safe-outputs:
   assign-to-agent:
     name: copilot
+    # Copilot code review checks the fix with GPT models only, so the writer is Claude; prow_verify.py
+    # keeps the same model (CODING_MODEL) for follow-up sessions.
+    model: claude-sonnet-5.5
     target: triggering
     pull-request-repo: zylxjtu/kubernetes
     allowed-pull-request-repos:

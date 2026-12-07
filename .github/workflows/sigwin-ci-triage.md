@@ -76,6 +76,9 @@ safe-outputs:
     max: 10
   assign-to-agent:
     name: copilot
+    # Copilot code review checks the fix with GPT models only, so the writer is Claude; prow_verify.py
+    # keeps the same model (CODING_MODEL) for follow-up sessions.
+    model: claude-sonnet-5.5
     target: "*"
     required-labels: [sigwin-ci, fix-candidate]  # gh-aw checks these on the live issue before assigning
     max: 5
@@ -158,10 +161,13 @@ runbook URLs only when you need more than the collected excerpts.
      issue and label it `needs-human`.
 
    Create at most 5 issues per run. Spend them on priority-1 root causes first, and use only the
-   slots left over for priority 2. Leave remaining root causes for the next run. Investigate fully before
-   filing: if you can't do that for every root cause in this run, file fewer issues and leave the rest for
-   the next run. A shallow issue does lasting harm: later runs treat it as tracked and only add comments,
-   so its failure stays parked as `needs-human`.
+   slots left over for priority 2. Leave remaining root causes for the next run. Work through root
+   causes one at a time in that order, investigating each fully before filing it, and keep going until
+   you have created 5 issues or handled every root cause. The run allows about 40 minutes, so time is
+   rarely the limit: never stop early to save effort, and defer a root cause only when the run is close
+   to its time limit. Comments on tracked issues use no issue slot, so always add them. Investigate
+   fully before filing because a shallow issue does lasting harm: later runs treat it as tracked and only
+   add comments, so its failure stays parked as `needs-human`.
 4. Issue format:
    - Title: the root cause in a few words, plus the affected job or test area.
    - Sections: Summary; Affected tabs and builds (one line per tab: its TestGrid link from `testgrid_url`, the Prow

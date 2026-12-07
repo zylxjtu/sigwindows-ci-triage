@@ -25,7 +25,7 @@ remaining and planned work.
 | Triage ([`sigwin-ci-triage.md`](.github/workflows/sigwin-ci-triage.md)) | Daily at 15:07 UTC (7:07 AM PST, 8:07 AM PDT), or manual. GitHub often starts scheduled runs hours late. | A deterministic collector step gathers evidence for each tab whose latest finished build failed (see [Evidence collector](#evidence-collector)). Copilot starts from that evidence, digs deeper into Prow/GCS artifacts and Kubernetes source when needed, and opens one `sigwin-ci` issue per new root cause or comments on an existing one. It labels each issue `fix-candidate`, `infra-flake`, or `needs-human`. |
 | Automatic fix | Same triage run | For up to 5 high-confidence `fix-candidate` issues per run, assigns the Copilot coding agent, which opens a draft PR in the fork of the owning repository: `zylxjtu/kubernetes`, `windows-testing`, `test-infra`, or `cluster-api-provider-azure`. See [Automatic fixes](#automatic-fixes). |
 | Manual fix ([`sigwin-ci-fix.md`](.github/workflows/sigwin-ci-fix.md)) | You add `ready-for-fix` | For any other issue you want fixed, for example a reviewed `needs-human` issue or one you filed yourself: assigns the coding agent the same way. |
-| Upstream verification ([`prow_verify.py`](.github/scripts/prow_verify.py)) | Started by the triage or fix workflow just before it assigns Copilot, or manual; then keeps watching | For `zylxjtu/kubernetes` fixes: runs the matching SIG Windows Prow presubmits through one quiet upstream draft PR. A round passes when the issue's failures are fixed and nothing new fails; remaining failures go back to Copilot, up to 3 rounds. See [Upstream verification](#upstream-verification). |
+| Upstream verification ([`prow_verify.py`](.github/scripts/prow_verify.py)) | Started by the triage or fix workflow just before it assigns Copilot, or manual; then keeps watching | For `zylxjtu/kubernetes` fixes: has Copilot code review check each new version, then runs the matching SIG Windows Prow presubmits through one quiet upstream draft PR. A round passes when the issue's failures are fixed and nothing new fails; remaining failures go back to Copilot, up to 3 rounds. See [Upstream verification](#upstream-verification). |
 | Submit | You | Review the verified change, rewrite the commit message, and mark the upstream draft ready for review. See the [example](#example-one-failure-end-to-end). |
 
 Investigation guidance shared by the workflows lives in
@@ -42,7 +42,8 @@ flowchart LR
     PV["prow_verify.py"]
   end
   subgraph F["zylxjtu/kubernetes (fork)"]
-    CA["Copilot coding agent"]
+    CA["Copilot coding agent<br/>claude-sonnet-5.5"]
+    CR["Copilot code review<br/>Balanced: GPT models"]
     P1["PR 1: copilot/fix<br/>into sigwin-ci-base"]
     VB["sigwin-verify/pr-N<br/>one squashed commit"]
     W["sigwin-prow-verify.yml<br/>on copilot-setup"]
@@ -58,7 +59,8 @@ flowchart LR
   P1 -- "code" --> PV --> VB --> P2
   PV -- "/test" --> P2 --> PR
   PR -- "statuses and JUnit" --> PV
-  PV -- "@copilot failures" --> CA
+  PV -- "requests review" --> CR -- "comments" --> P1
+  PV -- "review comments and failures<br/>(agent task)" --> CA
   PV -- "prow-verified" --> P1
 ```
 
@@ -83,7 +85,7 @@ flowchart LR
 | From → into | `copilot/<fix>` → `sigwin-ci-base` | `zylxjtu:sigwin-verify/pr-N` → `master` |
 | Title | Copilot's title with `[fork] ` in front | Copilot's title |
 | Commits | Copilot's: "Initial plan" plus one or more per round | One squashed commit, authored by you, with a placeholder message |
-| Purpose | Where Copilot works and receives `@copilot` feedback | Runs Prow, which only tests upstream PRs; becomes the PR you submit |
+| Purpose | Where Copilot works, Copilot code review comments, and verification reports | Runs Prow, which only tests upstream PRs; becomes the PR you submit |
 
 PR 2 is the upstream PR you would open anyway, opened early as a draft so the Windows CI result arrives before you
 spend time on it. It uses its own branch so upstream sees one clean commit, updated only after Copilot has finished.
@@ -225,11 +227,21 @@ For each open Copilot PR in `zylxjtu/kubernetes` that targets `sigwin-ci-base`:
    run arbitrary code in CI, and posting `/test` as an org member vouches for the change. To verify such a PR anyway,
    review the diff, add the `verify-any-files` label yourself (the label counts only when the fork owner adds it),
    and run the workflow by hand for that PR with `reset`.
-1. **Squash.** It commits the PR's tree as one commit on its merge base with `sigwin-ci-base` and force-pushes it to
+1. **Review.** Before each Prow round, up to 3 times per PR, it requests a Copilot code review of the new code on the
+   fork PR, at the Balanced effort. The fix is written by `claude-sonnet-5.5`, and Balanced reviews with GPT models
+   only, so Copilot never reviews its own model's work. The review's verdict line ("Needs a closer look") is ignored,
+   because the reviewer can't see Windows CI yet; its inline comments decide:
+   - **No comments:** the round goes to Prow.
+   - **Comments:** they go back to Copilot as an agent task on the PR's branch (see *Feedback* below). New code is
+     reviewed again; if Copilot only replies, the code goes to Prow as it is, and the pass comment lists those review
+     comments for you.
+   - **No review:** if the request is refused or no review arrives within 30 minutes, the round goes to Prow and the
+     pass comment says so.
+2. **Squash.** It commits the PR's tree as one commit on its merge base with `sigwin-ci-base` and force-pushes it to
    `sigwin-verify/pr-N`. The message is a fixed placeholder, and the commit has no Copilot co-author trailer:
    Kubernetes' [AI guidance](https://github.com/kubernetes/community/blob/master/contributors/guide/contributing.md#ai-guidance)
    allows neither AI co-authors nor AI-written commit messages.
-2. **Draft.** It opens one draft PR from that branch in `kubernetes/kubernetes`, or reuses it in later rounds. The
+3. **Draft.** It opens one draft PR from that branch in `kubernetes/kubernetes`, or reuses it in later rounds. The
    draft takes the fork PR's title as Copilot wrote it, and the fork PR gets `[fork] ` in front; both are set again
    each round, because Copilot may retitle its PR. The description has `/hold`, `/uncc` (Prow's reviewer assignment skips descriptions with `/cc` or `/uncc`, so no
    reviewer is pinged), `/kind failing-test`, `/sig windows`, links to the TestGrid tabs, the fork PR, and the issue,
@@ -237,7 +249,7 @@ For each open Copilot PR in `zylxjtu/kubernetes` that targets `sigwin-ci-base`:
    Prow still adds the SIG and area labels that the OWNERS files of the changed directories list (for example
    `sig/node` and `area/kubelet` for `pkg/kubelet`) on every push, with no exception for drafts, and those labels
    can add the draft to SIG project boards. That's expected: the labels are correct for the final PR.
-3. **Test.** It finds the issue through the PR's closing reference (Copilot ends its description with `Fixes` and
+4. **Test.** It finds the issue through the PR's closing reference (Copilot ends its description with `Fixes` and
    the issue) and comments `/test` for the presubmits that match the TestGrid tabs linked in the issue, such as
    `https://testgrid.k8s.io/sig-windows-signal#windows-unit-master`. Triage issues link every affected tab; an issue
    you file yourself needs at least one such link. The mapping is in
@@ -251,7 +263,7 @@ For each open Copilot PR in `zylxjtu/kubernetes` that targets `sigwin-ci-base`:
    | `capz-windows-master-serial-slow` | `pull-kubernetes-e2e-capz-windows-serial-slow` |
 
    Tabs without a presubmit, such as Hyper-V, are left to a human.
-4. **Judge.** When the jobs finish, it reads their JUnit results from GCS and compares them, **test by test**, with
+5. **Judge.** When the jobs finish, it reads their JUnit results from GCS and compares them, **test by test**, with
    the latest periodic build of the issue's tabs. Unit jobs record one JUnit case per package, so each case is split
    into its failing tests by their `--- FAIL:` lines. A failing test is a *target* when it is the issue's failure
    (one of its signatures, or the same test), *pre-existing* when the same test also fails in the periodic build,
@@ -260,11 +272,12 @@ For each open Copilot PR in `zylxjtu/kubernetes` that targets `sigwin-ci-base`:
    Pre-existing failures belong to their own issues and fixes, so a job can pass verification while Prow still
    shows ❌; the pass comment then says so and names those tests. Because each PR is judged only on its own
    failures, fixes for different failures in the same job are verified in parallel without waiting on each other.
-5. **Report.**
+6. **Report.**
    - **Pass:** the fork PR gets `prow-verified`, and the issue gets a comment. The upstream draft stays on hold for you.
-   - **Fail:** an `@copilot` comment on the fork PR lists the target and new failures with excerpts, and names the
-     pre-existing ones as probably unrelated. Copilot works on the same branch, and the watcher starts the next
-     round when its session ends.
+     Review comments that Copilot answered without a code change are listed in the pass comment.
+   - **Fail:** the target and new failures, with excerpts, go back to Copilot (see *Feedback*), and the pre-existing
+     ones are named as probably unrelated. The same text is posted on the fork PR. Copilot works on the same branch;
+     its new code is reviewed (while reviews remain) and then starts the next round.
    - **No test results:** a job that fails without failing tests is re-run once, then handed to a human. Results
      that can't be read (GCS or TestGrid errors) are retried for 2 hours before anyone is told.
    - **Round 3 fails, or Copilot stops changing the code:** the fork PR gets `needs-human`, and the upstream draft
@@ -279,7 +292,14 @@ Prow's results as commit statuses on the draft's commit. Events in `kubernetes/k
 the fork, and GitHub delays frequent schedules on quiet repositories by hours (the 20-minute schedule fired once in
 16 hours). So the run **watches**: while any PR waits on Copilot or Prow, it checks again every 5 minutes, for up to
 5.5 hours, then starts a fresh run to continue, at most 3 times. A finished presubmit is noticed within about 5
-minutes. Copilot learns of failures through the `@copilot` comment.
+minutes.
+
+**Feedback.** Review comments and Prow failures reach Copilot as an
+[agent task](https://docs.github.com/en/rest/agent-tasks/agent-tasks) on the PR's branch (`head_ref` and
+`base_ref`), which runs a follow-up session on the same PR with `claude-sonnet-5.5`. An `@copilot` comment posted
+through the API would run on the Auto model, which picked a GPT model on PR #2, the same family as the reviewer.
+The status comments on the fork PR therefore never mention `@copilot`. If the agent tasks API refuses, the script
+falls back to an `@copilot` comment and says so. The task's state tells the script when the session has ended.
 
 The state of each PR is a hidden marker in the last status comment on the fork PR, written as the fork owner. At most
 5 verification drafts are open upstream at once. Without the `SIGWIN_UPSTREAM_TOKEN` secret the workflow only reads
@@ -305,6 +325,8 @@ zylxjtu/kubernetes#2 and the upstream draft kubernetes/kubernetes#144755.
 3. **Round 1 starts.** The fix workflow started the watcher just before assigning Copilot. It waited while Copilot
    worked, and when the session ended:
    - The guard passes: only a Go test file changed.
+   - Copilot code review (Balanced) checks PR 1. On Dec 7 it found no issues (0 inline comments), so the round went
+     on; with comments, Copilot would have addressed them first.
    - The PR's code becomes one commit on `sigwin-verify/pr-1`.
    - **PR 2** opens in `kubernetes/kubernetes` with PR 1's title, `Fix Windows infeasible resize metric expectation`:
      a draft with `/hold` and `/uncc`, and no reviewers. PR 1 becomes
@@ -317,8 +339,10 @@ zylxjtu/kubernetes#2 and the upstream draft kubernetes/kubernetes#144755.
    - **Fail:** it reads the JUnit files and compares them with the latest periodic build. If
      `TestRetryPendingAllocationsInfeasibleMetric` still fails, it's a *target*. Tests that also fail in the periodic
      build, such as the `kuberuntime` and `cache` failures, are *pre-existing* and don't count. PR 1 gets
-     `@copilot The SIG Windows presubmits … still fail … **Still failing** …` with excerpts. Copilot pushes a new
-     commit, and round 2 force-pushes `sigwin-verify/pr-1` and runs `/test` again on the same PR 2.
+     "🔧 Asked Copilot (`claude-sonnet-5.5`) to fix the remaining failures. The SIG Windows presubmits … still fail …
+     **Still failing** …" with excerpts, and the same text starts an agent task on PR 1's branch. Copilot pushes a
+     new commit, the review checks it, and round 2 force-pushes `sigwin-verify/pr-1` and runs `/test` again on the
+     same PR 2.
    - **Pass:** this is what happened on Dec 7. The Prow job stayed ❌ because 4 other Windows unit tests also fail
      on `master`, but the target test passed and nothing new failed. PR 1 gets `prow-verified` and a comment:
      "✅ Round 1: the fix holds. Fixed: `TestRetryPendingAllocationsInfeasibleMetric` (pkg/kubelet/allocation).
@@ -355,7 +379,7 @@ restart it by hand with `reset`.
    |---|---|---|---|
    | `COPILOT_GITHUB_TOKEN` | This repo, Actions secret | Triage and fix workflows (model access) | Fine-grained. Account permission **Copilot Requests: Read**. [Prefilled form](https://github.com/settings/personal-access-tokens/new?name=COPILOT_GITHUB_TOKEN&description=GitHub+Agentic+Workflows+-+Copilot+engine+authentication&user_copilot_requests=read). |
    | `GH_AW_AGENT_TOKEN` | This repo, Actions secret | Triage and fix workflows (coding agent assignment and the `sigwin-ci-base` sync) | Fine-grained, for this repo and the four forks. Metadata **read**. Actions, contents, issues, pull requests, and workflows **read and write**. Workflows is needed because the sync moves `sigwin-ci-base` onto upstream commits that change `.github/workflows` in some forks. |
-   | `SIGWIN_UPSTREAM_TOKEN` | `zylxjtu/kubernetes`, secret of the `sigwin-upstream` environment | Upstream verification (draft PRs and `/test` upstream; status comments and labels in the fork) | **Classic**, `public_repo` scope only. Fine-grained tokens can't open PRs or comment in repositories you don't own. |
+   | `SIGWIN_UPSTREAM_TOKEN` | `zylxjtu/kubernetes`, secret of the `sigwin-upstream` environment | Upstream verification (draft PRs and `/test` upstream; status comments, labels, Copilot code review requests, and Copilot agent tasks in the fork) | **Classic**, `public_repo` scope. Fine-grained tokens can't open PRs or comment in repositories you don't own. If the code review or agent task API refuses it, verification goes on without review, or with `@copilot` comments on Auto, and says so on the fork PR. Whether `public_repo` is enough for those two APIs hasn't been tested with this token. |
 
    Each command prompts for the token without echoing it:
 
