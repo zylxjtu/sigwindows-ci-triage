@@ -12,11 +12,10 @@ sample. See [docs/design.md](docs/design.md) for the design and the reasoning be
 remaining and planned work.
 
 > **Status**
-> - **Triage:** staged. It previews issues, comments, labels, and agent assignments in the run summary and writes
->   nothing.
-> - **Fixes:** the manual path is live: adding `ready-for-fix` to an issue assigns the Copilot coding agent.
->   Automatic fixes start when triage goes live.
-> - **Upstream verification:** deployed in the fork, in dry-run mode until `SIGWIN_UPSTREAM_TOKEN` is set.
+> - **Triage:** live since Dec 7. Each run files up to 5 issues and comments on tracked ones.
+> - **Fixes:** live. Triage assigns the Copilot coding agent to up to 5 high-confidence `fix-candidate` issues per
+>   run, and adding `ready-for-fix` to an issue assigns it by hand.
+> - **Upstream verification:** live in the fork, with Copilot code review before each Prow round.
 
 ## How it works
 

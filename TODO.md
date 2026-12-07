@@ -6,8 +6,10 @@
       and the agent must read them and quote them with a permalink; otherwise the issue is `needs-human`.
 - [x] **Confirm the daily schedule fires.** It does, but late: the Dec 5 and Dec 6 runs started at 22:16 and 22:21
       UTC instead of 15:07. GitHub delays scheduled runs under load.
-- [ ] **Go live with triage.** Delete the `memory/sigwin-ci-triage` branch, remove `staged: true` from
-      `sigwin-ci-triage.md`, recompile, and push. Review the first real issues and their labels.
+- [x] **Go live with triage** (Dec 7), after four staged previews. Deleted the memory branch and removed
+      `staged: true`. The superseded verification draft kubernetes/kubernetes#144755 and fork PR #2 were closed.
+- [ ] **Review the first live issues, labels, and fixes**, including both proposed Windows-only skips (cache and
+      swap tests) and whether the cited precedent skips cover the same mechanism.
 
 ## Fix path
 

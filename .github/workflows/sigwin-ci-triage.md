@@ -51,7 +51,6 @@ steps:
       python3 .github/scripts/start_verify_watcher.py zylxjtu/kubernetes --wait-for-copilot 90
       --skip-if-staged .github/workflows/sigwin-ci-triage.md
 safe-outputs:
-  staged: true  # Preview only. Remove to let the workflow write to GitHub.
   create-issue:
     title-prefix: "[sigwin-ci] "
     labels: [sigwin-ci]
