@@ -191,7 +191,8 @@ to the Copilot coding agent, which works for up to 59 minutes and opens a draft 
   upstream code while the forks' default branches stay untouched. The sync is skipped while the workflow is staged.
 - **Instructions:** the fix rules are in the workflow's `custom-instructions`: the smallest change the evidence
   supports, no new skips or weakened assertions to hide a failure (existing skips stay unless the fix requires
-  changing them), unit tests and `gofmt`, and a PR description with evidence, checks run,
+  changing them; the one allowed new skip is a Windows-only skip of a test that exercises a Linux-only mechanism,
+  when the issue proposes it and cites an existing skip for the same mechanism), unit tests and `gofmt`, and a PR description with evidence, checks run,
   and a note that verification on Windows in Prow is still required. The coding agent runs on Linux, so for
   Windows-specific failures it also cross-checks with `GOOS=windows go vet` and must not claim the failing test
   passes.
@@ -464,8 +465,9 @@ PR labels, on Copilot's PRs in `zylxjtu/kubernetes`:
 - The triage agent job is read-only. Network access is limited to GitHub, TestGrid, GCS, and Prow.
   All writes go through gh-aw safe outputs, which are capped per run.
 - Logs and artifacts are treated as untrusted input.
-- Failures are not fixed by skipping or weakening tests. Infra and flaky failures get labels, not
-  PRs.
+- Failures are not fixed by skipping or weakening tests. The one exception is a Windows-only skip of a test that
+  exercises a Linux-only mechanism (such as pod cgroup limits), with a precedent skip cited; without a precedent,
+  a skip-only fix goes to a human. Infra and flaky failures get labels, not PRs.
 - Draft PRs are opened automatically only for high-confidence `fix-candidate` issues, at most 3 per run, and only
   in your forks. Upstream, automation opens only draft PRs on hold that request no reviewers, at most 3 at a time,
   and posts only `/test` there. A human rewrites the commit message and marks every upstream PR ready. Nothing is

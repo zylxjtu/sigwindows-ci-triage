@@ -172,7 +172,8 @@ gets no assignment.
 
 **Instructions.** gh-aw passes only the configured `custom-instructions` to the coding agent: the smallest change the
 evidence supports, no new skips, weakened assertions, or re-tagged tests to hide a failure (existing skips stay unless
-the fix requires changing them), unit tests and `gofmt`, and a PR description with the
+the fix requires changing them; a Windows-only skip is allowed for a test that exercises a Linux-only mechanism, when
+the issue proposes it and cites an existing skip for the same mechanism), unit tests and `gofmt`, and a PR description with the
 evidence, the checks run, and a note that verification on Windows in Prow is still needed. The agent runs on Linux, so
 for Windows-specific failures it also checks that the affected packages and tests compile with `GOOS=windows go vet`
 and must not claim the failing test passes.

@@ -88,7 +88,9 @@ safe-outputs:
     custom-instructions: >-
       Fix the failure described in this issue with the smallest change the evidence supports. Do not add skips,
       weaken assertions, or retag tests to hide a failure, and keep existing skips unless the fix requires changing
-      them. Run the relevant unit tests and gofmt. Your environment is Linux: if the failure is
+      them. The one allowed new skip: when the issue's proposed fix says the test exercises a Linux-only mechanism
+      and cites an existing skip for that mechanism, skip the test on Windows only (runtime.GOOS == "windows"), with
+      a skip message that names the mechanism. Run the relevant unit tests and gofmt. Your environment is Linux: if the failure is
       Windows-specific, also check that the affected packages and their tests compile for Windows with
       GOOS=windows go vet, and do not claim the failing test now passes. In the draft PR description, include the
       failing TestGrid and Prow links, the root cause, a summary of the change, the checks you ran with their
@@ -181,6 +183,12 @@ runbook URLs only when you need more than the collected excerpts.
    - Before choosing `fix-candidate`, read the code the fix would change: start from the failure's `source` lines
      with about 15 lines of context, and follow calls as needed. Base the diagnosis and the proposed fix on what the
      code does, not on what the error message suggests.
+   - A skip is a valid proposed fix only when the test exercises a mechanism Windows doesn't have (for example
+     pod cgroup limits or tmpfs) and `kubernetes/kubernetes` already skips another test on Windows for the same
+     mechanism. Cite that skip with its permalink at the tested commit, name the mechanism, and propose a
+     Windows-only skip (`runtime.GOOS == "windows"`) whose message names it. If Windows is meant to support the
+     behavior, or you can't show that it isn't, the failure may be a product gap: if a skip is the only fix you
+     can see, label the issue `needs-human`.
    - `fix-candidate` starts an automatic draft PR (step 6), so reserve high confidence for diagnoses where the code
      you read shows the cause and the fix is clear.
    - Choose one primary classification: what the proposed fix would change. For example, a test that panics

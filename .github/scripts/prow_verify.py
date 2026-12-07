@@ -413,8 +413,8 @@ def feedback_body(rnd, upstream_url, split, fixed, notes):
         lines += ["Fixed by this change: " + ", ".join(display(f) for f in fixed), ""]
     if notes:
         lines += ["Comparison notes: " + "; ".join(notes[:5]), ""]
-    lines.append("Fix the remaining failures with the smallest change. Do not add skips, weaken assertions, or "
-                 "retag tests to hide a failure.")
+    lines.append("Fix the remaining failures with the smallest change. Do not add skips beyond one the issue "
+                 "proposes, weaken assertions, or retag tests to hide a failure.")
     body = "\n".join(lines)
     return body if len(body) <= MAX_COMMENT else body[:MAX_COMMENT] + "\n...[truncated]"
 

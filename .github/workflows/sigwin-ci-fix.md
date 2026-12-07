@@ -40,7 +40,9 @@ safe-outputs:
     custom-instructions: >-
       Fix the failure described in this issue with the smallest change the evidence supports. Do not add skips,
       weaken assertions, or retag tests to hide a failure, and keep existing skips unless the fix requires changing
-      them. Run the relevant unit tests and gofmt. Your environment is Linux: if the failure is
+      them. The one allowed new skip: when the issue's proposed fix says the test exercises a Linux-only mechanism
+      and cites an existing skip for that mechanism, skip the test on Windows only (runtime.GOOS == "windows"), with
+      a skip message that names the mechanism. Run the relevant unit tests and gofmt. Your environment is Linux: if the failure is
       Windows-specific, also check that the affected packages and their tests compile for Windows with
       GOOS=windows go vet, and do not claim the failing test now passes. In the draft PR description, include the
       failing TestGrid and Prow links, the root cause, a summary of the change, the checks you ran with their
