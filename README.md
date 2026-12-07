@@ -25,7 +25,7 @@ remaining and planned work.
 | Triage ([`sigwin-ci-triage.md`](.github/workflows/sigwin-ci-triage.md)) | Daily at 15:07 UTC (7:07 AM PST, 8:07 AM PDT), or manual. GitHub often starts scheduled runs hours late. | A deterministic collector step gathers evidence for each tab whose latest finished build failed (see [Evidence collector](#evidence-collector)). Copilot starts from that evidence, digs deeper into Prow/GCS artifacts and Kubernetes source when needed, and opens one `sigwin-ci` issue per new root cause or comments on an existing one. It labels each issue `fix-candidate`, `infra-flake`, or `needs-human`. |
 | Automatic fix | Same triage run | For up to 3 high-confidence `fix-candidate` issues per run, assigns the Copilot coding agent, which opens a draft PR in the fork of the owning repository: `zylxjtu/kubernetes`, `windows-testing`, `test-infra`, or `cluster-api-provider-azure`. See [Automatic fixes](#automatic-fixes). |
 | Manual fix ([`sigwin-ci-fix.md`](.github/workflows/sigwin-ci-fix.md)) | You add `ready-for-fix` | For any other issue you want fixed, for example a reviewed `needs-human` issue or one you filed yourself: assigns the coding agent the same way. |
-| Upstream verification ([`prow_verify.py`](.github/scripts/prow_verify.py)) | A Copilot session ends, every 20 minutes, or manual | For `zylxjtu/kubernetes` fixes: runs the matching SIG Windows Prow presubmits through one quiet upstream draft PR, and sends remaining failures back to Copilot, up to 3 rounds. See [Upstream verification](#upstream-verification). |
+| Upstream verification ([`prow_verify.py`](.github/scripts/prow_verify.py)) | A Copilot session ends, or manual; then keeps watching | For `zylxjtu/kubernetes` fixes: runs the matching SIG Windows Prow presubmits through one quiet upstream draft PR, and sends remaining failures back to Copilot, up to 3 rounds. See [Upstream verification](#upstream-verification). |
 | Submit | You | Review the verified change, rewrite the commit message, and mark the upstream draft ready for review. See the [example](#example-one-failure-end-to-end). |
 
 Investigation guidance shared by the workflows lives in
@@ -204,7 +204,7 @@ ends.
 The coding agent runs on Linux, so it can't run the Windows jobs that failed. The verification logic lives in this
 repository; the fork has only a thin wrapper workflow,
 [`sigwin-prow-verify.yml`](fork/.github/workflows/sigwin-prow-verify.yml), which checks out this repository and runs
-[`prow_verify.py`](.github/scripts/prow_verify.py) after each Copilot session, every 20 minutes, or on demand. It
+[`prow_verify.py`](.github/scripts/prow_verify.py) after each Copilot session or on demand. It
 lives in the fork because only a workflow in the same repository can react to Copilot's session ending. For
 each open Copilot PR in `zylxjtu/kubernetes` that targets `sigwin-ci-base`:
 
@@ -252,10 +252,12 @@ each open Copilot PR in `zylxjtu/kubernetes` that targets `sigwin-ci-base`:
    posted with your token, and GitHub never notifies you about your own comments.
 
 **How each side learns about the other.** Nothing is pushed to the script; it checks. The wrapper starts when a Copilot
-session ends and every 20 minutes, compares the fork PR's head with the one in its marker to spot new code, and reads
+session ends or when you run it, compares the fork PR's head with the one in its marker to spot new code, and reads
 Prow's results as commit statuses on the draft's commit. Events in `kubernetes/kubernetes` can't start workflows in
-the fork, so a finished presubmit is noticed on the next scheduled run, usually within 20 minutes. Copilot learns of
-failures through the `@copilot` comment.
+the fork, and GitHub delays frequent schedules on quiet repositories by hours (the 20-minute schedule fired once in
+16 hours). So the run **watches**: while any PR waits on Copilot or Prow, it checks again every 5 minutes, for up to
+5.5 hours, then starts a fresh run to continue, at most 3 times. A finished presubmit is noticed within about 5
+minutes. Copilot learns of failures through the `@copilot` comment.
 
 The state of each PR is a hidden marker in the last status comment on the fork PR, written as the fork owner. At most
 3 verification drafts are open upstream at once. Without the `SIGWIN_UPSTREAM_TOKEN` secret the workflow only reads
@@ -286,7 +288,7 @@ zylxjtu/kubernetes#1 after an 8-minute Copilot session). Steps 3 to 6 run once `
    - It comments `/test pull-kubernetes-unit-windows-master` there.
    - PR 1 gets a comment: "🔄 Round 1 of 3: testing this PR as one commit on the upstream draft …".
 4. **Prow runs the job.** The presubmit creates a Windows Server 2022 VM in Azure and runs the full unit suite, about
-   35 minutes, then reports ✅ or ❌ on PR 2's commit. The next wrapper run, within about 20 minutes, reads the result.
+   35 minutes, then reports ✅ or ❌ on PR 2's commit. The watching wrapper reads the result within about 5 minutes.
 5. **The script judges the result.**
    - **Fail:** it reads the JUnit files and compares them with the latest periodic build. If
      `TestRetryPendingAllocationsInfeasibleMetric` still fails, it's a *target*. Tests that also fail in the periodic

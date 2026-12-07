@@ -41,7 +41,7 @@ flowchart LR
 | 1. Collect | Daily at 15:07 UTC (7:07 AM PST, 8:07 AM PDT), before the agent | Evidence files for each tab whose latest finished build failed and is untriaged |
 | 2. Triage | Copilot agent in the gh-aw sandbox | One issue per new root cause, or a comment on an existing one, labeled `fix-candidate`, `infra-flake`, or `needs-human` |
 | 3. Fix | Copilot coding agent, assigned by the triage run for up to 3 high-confidence `fix-candidate` issues, or by the fix workflow when a human adds `ready-for-fix` | Draft PR in the fork of the owning repository, based on current upstream |
-| 4. Verify | `prow_verify.py` from a workflow in the fork, after each Copilot session and every 20 minutes | One quiet upstream draft PR per fix, the matching Windows presubmits, and `@copilot` feedback until they pass or 3 rounds are used |
+| 4. Verify | `prow_verify.py` from a workflow in the fork, after each Copilot session, watching while Copilot or Prow works | One quiet upstream draft PR per fix, the matching Windows presubmits, and `@copilot` feedback until they pass or 3 rounds are used |
 | 5. Submit | Human | Reviews the verified change, rewrites the commit message, and marks the upstream draft ready |
 
 ## Components
@@ -179,8 +179,11 @@ and must not claim the failing test passes.
 
 Prow runs Kubernetes presubmits only on PRs in the Kubernetes organizations, so verification goes through an upstream
 draft PR. A workflow in the fork runs `prow_verify.py` after each Copilot session (a `workflow_run` on the
-`Copilot cloud agent` dynamic workflow), every 20 minutes as a fallback (scheduled runs can start hours late), and on
-demand. It is a deterministic state machine per fork PR; Copilot only writes fixes.
+`Copilot cloud agent` dynamic workflow) and on demand. It is a deterministic state machine per fork PR; Copilot only
+writes fixes. Scheduled runs can't be relied on to notice Prow results: GitHub fired the 20-minute schedule once in
+16 hours. So while any PR is in `pushed`, `testing`, or `fixing`, or Copilot is working, the run checks again every 5
+minutes for up to 5.5 hours, then dispatches a fresh run to continue, at most 3 times (about 22 hours). The schedule
+stays as a last resort.
 
 | Phase | Entered when | Next |
 |---|---|---|

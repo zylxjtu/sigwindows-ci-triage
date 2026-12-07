@@ -45,6 +45,9 @@ STUCK_HOURS = 6
 READ_GRACE_HOURS = 2
 FEEDBACK_HOURS = 3
 HEAD_WAIT_SECONDS = 60
+# Phases where the next step needs no human: the run keeps checking instead of relying on scheduled runs, which
+# GitHub can delay by hours.
+WAITING_PHASES = {"pushed", "testing", "fixing"}
 MAX_DETAILED = 8
 MAX_COMMENT = 60000
 DONE_STATES = {"success", "failure", "error"}
@@ -347,13 +350,19 @@ class Verifier:
         self.dashboard, self.upstream, self.log, self.sleep = dashboard, upstream, log, sleep
         self.owner = fork.split("/")[0]
         self.reset = False
-        self.open_count = None  # verification drafts open upstream, counted once per run
+        self.open_count = None  # verification drafts open upstream, counted once per pass
+        self.waiting = False  # set when a handled PR will move on without a human
 
     # --- state -------------------------------------------------------------------------------------------
 
     def post_state(self, n, state, text):
         self.gh.write("POST", f"/repos/{self.fork}/issues/{n}/comments", {"body": f"{text}\n\n{render_marker(state)}"})
+        self.waiting = state.get("phase") in WAITING_PHASES
         return f"#{n}: {state.get('phase')} — {text.splitlines()[0][:160]}"
+
+    def wait(self, text):
+        self.waiting = True
+        return text
 
     def notify(self, n, text):
         if not self.notifier:
@@ -390,7 +399,11 @@ class Verifier:
 
     @staticmethod
     def copilot_busy(pr, run):
-        return pr["title"].startswith("[WIP]") or bool(run and run["status"] != "completed")
+        # The title is only a fallback for the moment before the session's run is listed: a session that crashes
+        # can leave "[WIP]" behind.
+        if run:
+            return run["status"] != "completed"
+        return pr["title"].startswith("[WIP]")
 
     def linked_issue(self, n):
         owner, name = self.fork.split("/")
@@ -490,6 +503,8 @@ class Verifier:
             return self.give_up(pr, state, issue["number"], f"All {MAX_ROUNDS} verification rounds are used.")
         compare = self.gh.get(f"/repos/{self.fork}/compare/{BASE_BRANCH}...{head}")
         files = compare.get("files") or []
+        if not files:
+            return f"#{n}: no code changes to verify yet"
         risky = unverifiable_files(files)
         if len(files) >= MAX_COMPARE_FILES:
             risky.append(f"(at least {MAX_COMPARE_FILES} files changed; the list is incomplete)")
@@ -552,7 +567,7 @@ class Verifier:
         if pending:
             oldest = min(parse_iso(state["requested"][j]) for j in pending)
             if utc_now() - oldest < datetime.timedelta(hours=STUCK_HOURS):
-                return f"#{n}: waiting for {', '.join(pending)}"
+                return self.wait(f"#{n}: waiting for {', '.join(pending)}")
             return self.retest_or_give_up(pr, state, pending, f"Prow reported no result within {STUCK_HOURS} hours")
         failed = {j: s for j, s in results.items() if s["state"] != "success"}
         links = ", ".join(f"[{j}]({s['target_url']})" for j, s in results.items())
@@ -589,7 +604,7 @@ class Verifier:
     def wait_or_give_up(self, pr, state, results, errors, reason):
         finished = max(parse_iso(s["updated_at"]) for s in results.values())
         if utc_now() - finished < datetime.timedelta(hours=READ_GRACE_HOURS):
-            return f"#{pr['number']}: {reason}; retrying next run ({errors[0]})"
+            return self.wait(f"#{pr['number']}: {reason}; retrying ({errors[0]})")
         return self.give_up(pr, state, state["issue"],
                             f"{reason} for {READ_GRACE_HOURS} hours: {'; '.join(errors[:3])}.")
 
@@ -612,7 +627,7 @@ class Verifier:
         if since and utc_now() - parse_iso(since) > datetime.timedelta(hours=FEEDBACK_HOURS):
             return self.give_up(pr, state, state["issue"],
                                 f"Copilot didn't change the code within {FEEDBACK_HOURS} hours of the feedback.")
-        return f"#{pr['number']}: waiting for Copilot"
+        return self.wait(f"#{pr['number']}: waiting for Copilot")
 
     def passed(self, pr, state, detail):
         n = pr["number"]
@@ -650,6 +665,7 @@ class Verifier:
     def handle(self, pr, reset=False):
         n = pr["number"]
         self.reset = reset
+        self.waiting = False
         # Fetch again: handling earlier PRs can take minutes, and Copilot may have pushed since the list was read.
         pr = self.gh.get(f"/repos/{self.fork}/pulls/{n}")
         if pr["state"] != "open":
@@ -661,18 +677,35 @@ class Verifier:
             return f"#{n}: {phase}"
         run = self.latest_copilot_run(pr)
         if self.copilot_busy(pr, run):
-            return f"#{n}: Copilot is working"
+            return self.wait(f"#{n}: Copilot is working")
         if state.get("head") != pr["head"]["sha"]:
             return self.promote(pr, state)
         if phase == "pushed":
             if self.upstream_head_is(state["upstream"], state["squash"]):
                 return self.start_tests(n, state)
-            return f"#{n}: waiting for the upstream draft to show the new commit"
+            return self.wait(f"#{n}: waiting for the upstream draft to show the new commit")
         if phase == "testing":
             return self.poll(pr, state)
         if phase == "fixing":
             return self.check_feedback(pr, state, run)
         return f"#{n}: {phase}"
+
+
+def run_pass(v, gh, args, reset):
+    v.open_count = None
+    prs = [gh.get(f"/repos/{args.fork}/pulls/{args.pr}")] if args.pr else v.copilot_prs()
+    lines, failed, waiting = [], False, False
+    for pr in prs:
+        try:
+            lines.append(v.handle(pr, reset=reset))
+            waiting = waiting or v.waiting
+        except Exception as e:  # one PR's failure must not stop the others
+            failed = True
+            traceback.print_exc()
+            lines.append(f"#{pr['number']}: error: {e}")
+    if not prs:
+        lines.append("No open Copilot PRs target sigwin-ci-base.")
+    return lines, failed, waiting
 
 
 def main():
@@ -684,6 +717,9 @@ def main():
     p.add_argument("--pr", type=int, help="only this fork PR")
     p.add_argument("--reset", action="store_true", help="forget the PR's state and start again at round 1")
     p.add_argument("--dry-run", action="store_true", help="log writes instead of making them")
+    p.add_argument("--watch-minutes", type=int, default=0,
+                   help="keep checking while a PR waits on Copilot or Prow, for up to this long")
+    p.add_argument("--interval", type=int, default=300, help="seconds between checks in watch mode")
     args = p.parse_args()
 
     token = os.environ.get("SIGWIN_UPSTREAM_TOKEN")
@@ -697,24 +733,28 @@ def main():
     notifier = GitHub(bot_token, dry_run=dry_run) if bot_token else None
     v = Verifier(gh, args.fork, args.issue_repo, config["tabs"], args.dashboard, config["upstream"], notifier=notifier)
 
-    prs = [gh.get(f"/repos/{args.fork}/pulls/{args.pr}")] if args.pr else v.copilot_prs()
-    lines, failed = [], False
-    for pr in prs:
-        try:
-            lines.append(v.handle(pr, reset=args.reset))
-        except Exception as e:  # one PR's failure must not stop the others
-            failed = True
-            traceback.print_exc()
-            lines.append(f"#{pr['number']}: error: {e}")
-    if not prs:
-        lines.append("No open Copilot PRs target sigwin-ci-base.")
-    report = "\n".join(f"- {l}" for l in lines)
-    print(report)
+    # A dry run never advances state, so watching it would only repeat itself.
+    deadline = time.monotonic() + (0 if dry_run else args.watch_minutes * 60)
+    passes, any_failed = 0, False
+    while True:
+        passes += 1
+        lines, failed, waiting = run_pass(v, gh, args, reset=args.reset and passes == 1)
+        any_failed = any_failed or failed
+        report = "\n".join(f"- {l}" for l in lines)
+        print(f"Pass {passes}:\n{report}", flush=True)
+        if not waiting or time.monotonic() + args.interval > deadline:
+            break
+        time.sleep(args.interval)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as f:
-            f.write(f"### SIG Windows upstream verification{' (dry run)' if dry_run else ''}\n\n{report}\n")
-    return 1 if failed else 0
+            f.write(f"### SIG Windows upstream verification{' (dry run)' if dry_run else ''}\n\n"
+                    f"After {passes} check(s):\n\n{report}\n")
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output:
+        with open(output, "a") as f:
+            f.write(f"waiting={'true' if waiting and not dry_run else 'false'}\n")
+    return 1 if any_failed else 0
 
 
 if __name__ == "__main__":

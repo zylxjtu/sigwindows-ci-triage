@@ -6,6 +6,8 @@ on:
   workflow_run:
     workflows: ["Copilot cloud agent"]
     types: [completed]
+  # Last resort only: GitHub can delay frequent schedules on quiet repositories by hours. Watch mode below does the
+  # waiting instead.
   schedule:
     - cron: "*/20 * * * *"
   workflow_dispatch:
@@ -21,10 +23,13 @@ on:
         description: Log writes instead of making them
         type: boolean
         default: false
+      chain:
+        description: How many times this run was restarted to keep watching (set by the workflow itself)
+        default: "0"
 
 permissions:
   contents: read
-  actions: read
+  actions: write  # restarts this workflow when watch time runs out
   issues: read
   pull-requests: write  # github-actions[bot] comments on Copilot's PR when verification finishes, to notify you
 
@@ -35,7 +40,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 350
     # The token is an environment secret limited to copilot-setup, so workflows from Copilot's branches can't read
     # it even if their runs are approved.
     environment: sigwin-upstream
@@ -45,6 +50,7 @@ jobs:
           repository: zylxjtu/sigwindows-ci-triage
           path: triage
       - name: Verify Copilot PRs upstream
+        id: verify
         env:
           # Classic PAT with public_repo: opens drafts and comments upstream as the fork owner.
           # Without it the script only reads and logs what it would write.
@@ -55,8 +61,19 @@ jobs:
           RESET: ${{ inputs.reset }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          args=(--fork "$FORK")
+          # Keeps checking every 5 minutes while a PR waits on Copilot or Prow.
+          args=(--fork "$FORK" --watch-minutes 330)
           if [ -n "$PR" ]; then args+=(--pr "$PR"); fi
           if [ "$RESET" = "true" ]; then args+=(--reset); fi
           if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
           python3 triage/.github/scripts/prow_verify.py "${args[@]}"
+      - name: Keep watching in a new run
+        if: steps.verify.outputs.waiting == 'true' && fromJSON(inputs.chain || '0') < 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHAIN: ${{ inputs.chain || '0' }}
+          PR: ${{ inputs.pr }}
+        run: |
+          args=(-f chain="$((CHAIN + 1))")
+          if [ -n "$PR" ]; then args+=(-f pr="$PR"); fi
+          gh workflow run sigwin-prow-verify.yml --repo "$GITHUB_REPOSITORY" --ref copilot-setup "${args[@]}"

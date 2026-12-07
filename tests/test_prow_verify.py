@@ -145,6 +145,12 @@ class HelpersTest(unittest.TestCase):
                  {"filename": ".github/workflows/x.yml"}, {"filename": "pkg/x.go", "previous_filename": "build/x.sh"}]
         self.assertEqual(pv.unverifiable_files(files), ["hack/lib/util.go", ".github/workflows/x.yml", "build/x.sh"])
 
+    def test_wip_title_counts_only_until_the_session_run_is_listed(self):
+        wip = {**PR, "title": "[WIP] Fix it"}
+        self.assertTrue(pv.Verifier.copilot_busy(wip, None))
+        self.assertFalse(pv.Verifier.copilot_busy(wip, {"status": "completed"}))
+        self.assertTrue(pv.Verifier.copilot_busy(PR, {"status": "in_progress"}))
+
     def test_jobs_cover_mapped_tabs_and_report_the_rest(self):
         tabs = pv.issue_tabs(ISSUE_BODY + " https://testgrid.k8s.io/sig-windows-signal#capz-windows-master-hyperv")
         jobs, unmapped = pv.jobs_for_tabs(tabs, {"windows-unit-master": [JOB]})
@@ -167,6 +173,26 @@ class VerifierTest(unittest.TestCase):
             self.assertIn(line, draft["body"])
         self.assertEqual(fake.posted(f"/repos/{UPSTREAM}/issues/99/comments"), [f"/test {JOB}"])
         self.assertEqual((fake.state()["phase"], fake.state()["round"]), ("testing", 1))
+
+    def test_watch_continues_only_while_copilot_or_prow_has_work(self):
+        fake = FakeGitHub()
+        v = verifier(fake)
+        v.handle(PR)
+        self.assertTrue(v.waiting)
+        fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("pending")])
+        v = verifier(fake)
+        with at("2026-12-07T01:30:00Z"):
+            v.handle(PR)
+        self.assertTrue(v.waiting)
+        fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("success")])
+        v = verifier(fake)
+        v.handle(PR)
+        self.assertFalse(v.waiting)
+
+    def test_pr_without_changes_is_not_sent_upstream(self):
+        fake = FakeGitHub(files=[])
+        self.assertIn("no code changes", verifier(fake).handle(PR))
+        self.assertEqual(fake.writes, [])
 
     def test_busy_copilot_and_full_upstream_queue_wait(self):
         fake = FakeGitHub(busy=True)

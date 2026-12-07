@@ -39,7 +39,8 @@
 - [ ] **Add the `SIGWIN_UPSTREAM_TOKEN` secret to the `sigwin-upstream` environment** (not as a repository secret): a
       classic PAT with `public_repo`. Until then the verification workflow runs in dry-run mode.
 - [ ] **Confirm the `workflow_run` trigger fires** when a Copilot session ends. It listens to the `Copilot cloud agent`
-      dynamic workflow, which GitHub doesn't document as a trigger source. The 20-minute schedule covers it if not.
+      dynamic workflow, which GitHub doesn't document as a trigger source. If it doesn't fire, a running watcher still
+      picks up the session within 5 minutes; otherwise start the workflow by hand.
 - [ ] **Watch the first live round**: the draft has one commit, no reviewers are requested, only the mapped
       presubmit runs, and the result lands on the fork PR.
 - [ ] **Verify fixes in the other forks** through `windows-testing` and `cluster-api-provider-azure` presubmits, with
