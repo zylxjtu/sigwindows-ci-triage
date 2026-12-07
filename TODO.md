@@ -24,8 +24,9 @@
       worked in the manual run on issue #1. Assignment by temporary ID and the label gate are verified only in
       gh-aw's code and in tests.
 - [ ] **Upstream handoff checklist.** The verification draft already has one commit without the "Initial plan"
-      commit or a `Fixes #N` line. Before marking it ready: review the change, rewrite the placeholder commit message,
-      remove the `/uncc` line and `/hold`, and fill in the rest of the Kubernetes PR template.
+      commit or a `Fixes #N` line. Before marking it ready: close the fork PR, review the change, rewrite the
+      placeholder commit message and title, remove the `/uncc` line from the description, comment `/hold cancel`, and
+      fill in the rest of the Kubernetes PR template. See the README's example.
 - [ ] **Setup steps for the other forks, when a fix first routes there.** Same layout as `zylxjtu/kubernetes`: a
       `copilot-setup` default branch with `copilot-setup-steps.yml`. `cluster-api-provider-azure` first: `make test`
       installs tools and envtest binaries that may not pass the agent's firewall. `test-infra` likely works with Go's

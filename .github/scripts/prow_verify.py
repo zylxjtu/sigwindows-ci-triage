@@ -292,7 +292,7 @@ def upstream_body(fork, pr, issue_repo, issue, tabs, dashboard):
         "#### Special notes for your reviewer:",
         "",
         "Opened by automation to run presubmits. Before asking for review, the author will review the change, "
-        "rewrite the commit message, and remove `/uncc` and the hold.",
+        "rewrite the commit message, remove the `/uncc` line, and cancel the hold.",
         "",
         "#### Does this PR introduce a user-facing change?",
         "",
@@ -623,8 +623,9 @@ class Verifier:
         result = self.post_state(n, {**state, "phase": "passed"}, "\n".join([
             f"✅ Round {state['round']}: {detail}",
             "",
-            f"The upstream draft {state['upstream_url']} stays on hold. To submit it: review the change, rewrite the "
-            "commit message, remove the `/uncc` line and the hold, then mark it ready for review.",
+            f"The upstream draft {state['upstream_url']} stays on hold. To submit it: close this PR so automation "
+            "leaves the draft alone, review the change, rewrite the commit message and title, remove the `/uncc` "
+            "line from the description, comment `/hold cancel`, then mark it ready for review.",
         ]))
         self.notify(n, f"✅ Verification passed in round {state['round']}. The upstream draft "
                        f"{state['upstream_url']} is waiting for you.")

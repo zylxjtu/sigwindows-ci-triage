@@ -142,7 +142,8 @@ runbook URLs only when you need more than the collected excerpts.
    slots left over for priority 2. Leave remaining root causes for the next run.
 4. Issue format:
    - Title: the root cause in a few words, plus the affected job or test area.
-   - Sections: Summary; Affected tabs and builds (Prow links, `recent` pattern, recurrence);
+   - Sections: Summary; Affected tabs and builds (one line per tab: its TestGrid link from `testgrid_url`, the Prow
+     link, `recent` pattern, recurrence);
      Classification; Confidence (high, medium, or low, and what would confirm it); Evidence (short
      excerpts with artifact URLs, and the relevant source lines quoted with their permalink at the tested
      commit); Owning repo and SIG; Proposed fix; Verification needed.
