@@ -351,15 +351,15 @@ def commit_message(fork, n, files, tabs, dashboard, targets):
     go_tests = [x for x in names if x.startswith("Test") and " " not in x]
     subject = ""
     if go_tests and len(go_tests) == len(names):
-        subject = f"WIP: fix {', '.join(go_tests)} on Windows"
+        subject = f"Fix {', '.join(go_tests)} on Windows"
         if len(subject) > MAX_SUBJECT and len(go_tests) > 1:
-            subject = f"WIP: fix {go_tests[0]} and {len(go_tests) - 1} more on Windows"
+            subject = f"Fix {go_tests[0]} and {len(go_tests) - 1} more on Windows"
     if not subject or len(subject) > MAX_SUBJECT:
         dirs = sorted({os.path.dirname(f["filename"]) or "." for f in files})
-        subject = (f"WIP: {dirs[0]}: fix Windows CI failure" if len(dirs) == 1
-                   else f"WIP: fix Windows CI failures in {len(dirs)} packages")
+        subject = (f"{dirs[0]}: fix Windows CI failure" if len(dirs) == 1
+                   else f"Fix Windows CI failures in {len(dirs)} packages")
         if len(subject) > MAX_SUBJECT:
-            subject = "WIP: fix a SIG Windows CI failure"
+            subject = "Fix a SIG Windows CI failure"
     lines = [subject, "", "Changes:"]
     lines += [f"- {f['filename']} (+{f.get('additions', 0)} -{f.get('deletions', 0)})" for f in files[:20]]
     if len(files) > 20:
@@ -369,7 +369,8 @@ def commit_message(fork, n, files, tabs, dashboard, targets):
         if len(targets) > 10:
             lines.append(f"- and {len(targets) - 10} more")
     lines += ["", *(f"Failing in: https://testgrid.k8s.io/{dashboard}#{t}" for t in tabs),
-              f"Fix under development: {fork}#{n}", "",
+              # Not "Fixes …#N": Prow flags issue-closing keywords in commit messages.
+              f"Fork PR: {fork}#{n}", "",
               "Template message from the SIG Windows verification script; rewrite it before review."]
     return "\n".join(lines)
 

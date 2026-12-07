@@ -243,7 +243,7 @@ For each open Copilot PR in `zylxjtu/kubernetes` that targets `sigwin-ci-base`:
    allows neither AI co-authors nor AI-written commit messages. The script fills a fixed template with facts
    instead: the issue's failing tests (matched by signature in the latest periodic build), the changed files with
    their line counts, the TestGrid tabs, and the fork PR. For PR #2 the subject would be
-   `WIP: fix TestRetryPendingAllocationsInfeasibleMetric on Windows`. When the test names can't be read, or don't fit
+   `Fix TestRetryPendingAllocationsInfeasibleMetric on Windows`. When the test names can't be read, or don't fit
    in 72 characters, the subject names the changed package instead.
 3. **Draft.** It opens one draft PR from that branch in `kubernetes/kubernetes`, or reuses it in later rounds. The
    draft takes the fork PR's title as Copilot wrote it, and the fork PR gets `[fork] ` in front; both are set again

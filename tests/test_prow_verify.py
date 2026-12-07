@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import pathlib
+import re
 import unittest
 from unittest import mock
 
@@ -204,22 +205,25 @@ class HelpersTest(unittest.TestCase):
                   "test": "TestRetryPendingAllocationsInfeasibleMetric"}
         message = pv.commit_message(FORK, 2, files, ["windows-unit-master"], "sig-windows-signal", [target])
         subject, _, body = message.partition("\n\n")
-        self.assertEqual(subject, "WIP: fix TestRetryPendingAllocationsInfeasibleMetric on Windows")
+        self.assertEqual(subject, "Fix TestRetryPendingAllocationsInfeasibleMetric on Windows")
         for line in ("- pkg/kubelet/allocation/allocation_manager_test.go (+5 -1)",
                      "- TestRetryPendingAllocationsInfeasibleMetric (pkg/kubelet/allocation)",
                      "Failing in: https://testgrid.k8s.io/sig-windows-signal#windows-unit-master",
-                     f"Fix under development: {FORK}#2", "rewrite it before review"):
+                     f"Fork PR: {FORK}#2", "rewrite it before review"):
             self.assertIn(line, body)
         # Long or non-Go test names fall back to the changed packages, and the subject stays short.
         many = [{**target, "test": f"TestLongWindowsResizeName{i}"} for i in range(3)]
         subject = pv.commit_message(FORK, 2, files, [], "d", many).splitlines()[0]
-        self.assertEqual(subject, "WIP: fix TestLongWindowsResizeName0 and 2 more on Windows")
+        self.assertEqual(subject, "Fix TestLongWindowsResizeName0 and 2 more on Windows")
         e2e = [{"name": "[sig-windows] Pods should run", "classname": "Kubernetes e2e suite"}]
         two = files + [{"filename": "test/e2e/windows/x.go"}]
         self.assertEqual(pv.commit_message(FORK, 2, two, [], "d", e2e).splitlines()[0],
-                         "WIP: fix Windows CI failures in 2 packages")
+                         "Fix Windows CI failures in 2 packages")
         for m in (message, pv.commit_message(FORK, 2, files, [], "d", many)):
             self.assertLessEqual(len(m.splitlines()[0]), pv.MAX_SUBJECT)
+        # Prow's invalidcommitmsg plugin flags issue-closing keywords followed by a reference.
+        closing = re.compile(r"(?i)((clos(?:e[sd]?))|(fix(?:(es|ed)?))|(resolv(?:e[sd]?)))[\s:]+(\w+/\w+)?#(\d+)")
+        self.assertIsNone(closing.search(message))
 
     def test_titles_drop_copilot_and_fork_markers(self):
         for title in ("Fix it", "[WIP] Fix it", "[fork] Fix it", "[WIP] [fork] Fix it", "[fork][WIP]Fix it"):
@@ -238,7 +242,7 @@ class VerifierTest(unittest.TestCase):
         commit = next(b for m, p, b in fake.writes if p == f"/repos/{FORK}/git/commits")
         self.assertEqual((commit["tree"], commit["parents"]), (TREE, [BASE]))
         self.assertNotIn("Co-authored-by", commit["message"])
-        self.assertTrue(commit["message"].startswith("WIP: pkg/kubelet/allocation: fix Windows CI failure\n"))
+        self.assertTrue(commit["message"].startswith("pkg/kubelet/allocation: fix Windows CI failure\n"))
         self.assertIn(("POST", f"/repos/{FORK}/git/refs", {"ref": f"refs/heads/{pv.VERIFY_PREFIX}1", "sha": "s" * 40}),
                       fake.writes)
         draft = next(b for m, p, b in fake.writes if p == f"/repos/{UPSTREAM}/pulls")
