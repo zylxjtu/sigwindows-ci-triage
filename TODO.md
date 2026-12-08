@@ -11,6 +11,13 @@
 - [ ] **Review the first live issues, labels, and fixes**, including both proposed Windows-only skips (cache and
       swap tests) and whether the cited precedent skips cover the same mechanism.
 
+- [x] **Match failures to closed issues and by test.** Test keys (`sigwin-test:`) as well as signatures; issues closed
+      in the last 180 days are matched too. Closed as not planned or duplicate: left alone; completed within 30 days:
+      reopened, with Copilot unassigned so it can fix the regression; older: a new issue linking the old one.
+- [ ] **Watch the first reopened regression**, in particular that removing `copilot-swe-agent[bot]` and assigning
+      Copilot again starts a new session. Issues filed before Dec 8 carry no `sigwin-test:` tokens until triage next
+      comments on them.
+
 ## Fix path
 
 - [x] **Add the `GH_AW_AGENT_TOKEN` secret** (fine-grained token for this repo and the four forks; see the README).

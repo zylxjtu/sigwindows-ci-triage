@@ -109,7 +109,16 @@ Each build gets an outcome: `test_failures`, `setup_failure`, `job_timeout`, `no
 
 **Issue matching.**
 
-- Open `sigwin-ci` issues are matched by the `sigwin-sig:` tokens in their bodies and comments.
+- `sigwin-ci` issues, open or closed in the last 180 days, are matched by the tokens in their bodies and comments:
+  `sigwin-sig:` signatures, and `sigwin-test:` test keys (`<package dir>.<Go test>` per `--- FAIL:` line of a unit
+  package, otherwise a hash of the case name). A signature changes with the error text, for example when another
+  test in the same package fails first; a test key doesn't. Titles don't help: the agent wrote six different titles
+  for the same apiserver failure in six runs, so gh-aw's exact-title deduplication never fires.
+- A closed match decides by how it was closed: `not_planned` or `duplicate` is left alone; `completed` within 30
+  days is reopened (`update-issue` with status only, limited to `[sigwin-ci] ` issues) and Copilot is unassigned
+  (`unassign-from-user`, limited to `copilot-swe-agent[bot]`) so the regression can get a new fix; older ones get a
+  new issue that links them. gh-aw applies safe outputs in the order the agent emits them, so the unassignment
+  precedes the new assignment.
 - Open `kubernetes/kubernetes` issues labeled `sig/windows` with `kind/failing-test` or `kind/flake` are fetched
   directly, because the agent's integrity filter would hide those from non-members.
 

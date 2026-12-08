@@ -73,6 +73,19 @@ safe-outputs:
     pull-requests: false
     target: "*"
     max: 10
+  update-issue:
+    status:                          # only to reopen a regression; title and body stay as filed
+    body: false                      # gh-aw allows body edits unless disabled; titles need opting in
+    target: "*"
+    required-title-prefix: "[sigwin-ci] "
+    required-labels: [sigwin-ci]
+    max: 5
+  unassign-from-user:
+    allowed: ["copilot-swe-agent[bot]"]  # frees a reopened regression for a new Copilot session
+    target: "*"
+    required-title-prefix: "[sigwin-ci] "
+    required-labels: [sigwin-ci]
+    max: 5
   assign-to-agent:
     name: copilot
     # Copilot code review checks the fix with GPT models only, so the writer is Claude; prow_verify.py
@@ -108,11 +121,12 @@ runbook URLs only when you need more than the collected excerpts.
 
 | File | Contents |
 |---|---|
-| `manifest.json` | Per tab: `priority` (1 or 2), the `latest_build` and its `result` with JUnit `passed`, `failed`, and `total` counts, `recent` results (newest first; P pass, F fail, K flaky, R running), the selected build (the latest finished build, selected only if it failed), whether it is `new` since the last triage, and its `outcome` (`test_failures`, `setup_failure`, `job_timeout`, `no_junit`, `infra_failure`). `clusters` groups new failures by error `signature` across tabs, with matching open issues; a cluster's `priority` is that of its highest-priority tab. |
-| `tabs/{TAB}.json` | Selected build: Prow link, result, tested revision, `repo_commits` (the commit of each repository the job tested, including `kubernetes/kubernetes`), artifact directories, and failed tests with excerpt, source location, `source` (up to 3 cited Kubernetes source lines at the tested commit, each with a `url` permalink and a `raw_url`), owning SIG and feature, recurrence in recent builds, and signature. |
+| `manifest.json` | Per tab: `priority` (1 or 2), the `latest_build` and its `result` with JUnit `passed`, `failed`, and `total` counts, `recent` results (newest first; P pass, F fail, K flaky, R running), the selected build (the latest finished build, selected only if it failed), whether it is `new` since the last triage, and its `outcome` (`test_failures`, `setup_failure`, `job_timeout`, `no_junit`, `infra_failure`). `clusters` groups new failures by error `signature` across tabs, with the `test_keys` of their tests, `local_issues` (open issues that carry the signature or one of the test keys), and `closed_issues` (issues closed in the last 180 days that do, newest first, with `state_reason`, `days_closed`, and `copilot_assigned`); a cluster's `priority` is that of its highest-priority tab. |
+| `tabs/{TAB}.json` | Selected build: Prow link, result, tested revision, `repo_commits` (the commit of each repository the job tested, including `kubernetes/kubernetes`), artifact directories, and failed tests with excerpt, source location, `source` (up to 3 cited Kubernetes source lines at the tested commit, each with a `url` permalink and a `raw_url`), owning SIG and feature, recurrence in recent builds, signature, and `test_keys`. |
 | `tabs/{TAB}.failures.txt` | Full JUnit failure text. |
 | `tabs/{TAB}.build-log.txt` | Ginkgo summary, result lines, error windows, and tail of `build-log.txt`. |
-| `local_issues.json` | Open `sigwin-ci` issues in this repository, with the signatures each one covers and whether Copilot is already assigned (`copilot_assigned`). |
+| `local_issues.json` | Open `sigwin-ci` issues in this repository, with the signatures and test keys each one covers and whether Copilot is already assigned (`copilot_assigned`). |
+| `closed_issues.json` | `sigwin-ci` issues closed in the last 180 days, with the same fields plus `state_reason` (`completed`, `not_planned`, or `duplicate`), `closed_at`, and `days_closed`. |
 | `fork_bases.json` | Sync status of the `sigwin-ci-base` branch in each fork: `created`, `updated`, `up-to-date`, `staged`, or `error`. |
 | `upstream_issues.json` | Open `kubernetes/kubernetes` issues labeled `sig/windows` with `kind/failing-test` or `kind/flake`. |
 
@@ -124,7 +138,7 @@ runbook URLs only when you need more than the collected excerpts.
   `awk`, `cut`, `cp`, `mkdir`, and heredocs. Do not retry a denied command; use an allowed one instead.
 - Query JSON with `jq`. For example, in `/tmp/gh-aw/agent/sigwin/`:
   - `jq '.tabs[] | select(.new) | {tab, priority, outcome, failed, total}' manifest.json`
-  - `jq '.clusters[] | {signature, priority, kind, tabs, tests, sigs, local_issues, upstream_candidates}' manifest.json`
+  - `jq '.clusters[] | {signature, priority, kind, tabs, tests, test_keys, sigs, local_issues, closed_issues, upstream_candidates}' manifest.json`
   - `jq '.failures[] | {name, location, recurrence, signature, excerpt}' tabs/{TAB}.json`
   - `jq '.failures[] | {name, source}' tabs/{TAB}.json`
 - Read source lines with `curl` from `raw.githubusercontent.com`, for example lines 530 to 560:
@@ -148,9 +162,21 @@ runbook URLs only when you need more than the collected excerpts.
    A merged root cause takes the highest priority of its clusters.
 3. For each root cause:
    - **Tracked here** (the cluster has `local_issues`, or an open local issue clearly describes it): add
-     one comment with the new tabs, build links, any new evidence, and the new signature tokens. Do not
-     create an issue. If the new evidence changes the issue's classification, relabel it as described in
+     one comment with the new tabs, build links, any new evidence, and the new signature and test tokens. Do
+     not create an issue. If the new evidence changes the issue's classification, relabel it as described in
      step 5.
+   - **Closed here** (no `local_issues`, but `closed_issues`; go by the newest):
+     - `state_reason` is `not_planned` or `duplicate`: a human decided. Do nothing: no issue, no comment, no
+       reopening. Name it in the final `noop` message.
+     - `completed` and `days_closed` is 30 or less: the failure came back. Reopen that issue with
+       `update_issue` (`status: "open"`, nothing else) and add one comment that starts with `Regressed:` and
+       gives the new tabs, build links, evidence, and the signature and test tokens. Investigate it like a new
+       root cause and relabel it as described in step 5 if the classification changed. If `copilot_assigned`
+       is true, remove Copilot with `unassign_from_user` (assignee `copilot-swe-agent[bot]`) so a new fix can
+       start. Reopening uses no issue slot. Never use `update_issue` for anything else: never close an issue,
+       and never change a title or body.
+     - `completed` and `days_closed` is more than 30: create a new issue whose Summary starts with
+       `Regression of #N`.
    - **Tracked upstream** (see `upstream_candidates` and `upstream_issues.json`): create a short local
      issue that links the upstream issue and adds only new evidence.
    - **New**: investigate per the runbook, then create one issue. For a code cause (`test_failures`), read
@@ -174,9 +200,10 @@ runbook URLs only when you need more than the collected excerpts.
      Classification; Confidence (high, medium, or low, and what would confirm it); Evidence (short
      excerpts with artifact URLs, and the relevant source lines quoted with their permalink at the tested
      commit); Owning repo and SIG; Proposed fix; Verification needed.
-   - Last line: `Signatures: sigwin-sig:{SIGNATURE} sigwin-sig:{SIGNATURE} ...` with the signature of
-     every merged cluster. The collector uses these tokens to match future failures to this issue, so
-     include them in comments that add new signatures too.
+   - Last line: `Signatures: sigwin-sig:{SIGNATURE} ... sigwin-test:{TEST_KEY} ...` with the signature and
+     every `test_keys` entry of every merged cluster. The collector uses these tokens to match future
+     failures to this issue, the test keys even when the error text changes, so include new ones in
+     comments too.
 5. Labels: give every issue exactly one triage label, derived from its classification:
 
    | Classification | Condition | Label |
@@ -209,8 +236,10 @@ runbook URLs only when you need more than the collected excerpts.
    priority 1 first.
    - New issue: give it a `temporary_id` in `create_issue`, for example `aw_fix1`, and pass that ID as
      `issue_number` to `assign_to_agent`.
-   - Existing issue: only one you relabeled to `fix-candidate` in this run whose `copilot_assigned` is false. Never
-     assign an issue that already has Copilot assigned.
+   - Existing issue: only one you relabeled to `fix-candidate` in this run, or reopened as a regression in this
+     run with the `fix-candidate` label, whose `copilot_assigned` is false or from which you removed Copilot in
+     this run. Emit `unassign_from_user` before `assign_to_agent`. Never assign an issue that still has Copilot
+     assigned.
    - Set `pull_request_repo` to the fork of the owning repo: `kubernetes/kubernetes` → `zylxjtu/kubernetes`,
      `kubernetes-sigs/windows-testing` → `zylxjtu/windows-testing`, `kubernetes/test-infra` → `zylxjtu/test-infra`,
      `kubernetes-sigs/cluster-api-provider-azure` → `zylxjtu/cluster-api-provider-azure`.

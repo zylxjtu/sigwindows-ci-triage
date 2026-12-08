@@ -230,6 +230,61 @@ class LocalIssuesTest(unittest.TestCase):
         self.assertEqual(got[0]["signatures"], ["aaaaaaaaaaaa"])
 
 
+class IssueMatchTest(unittest.TestCase):
+    UNIT_TEXT = "=== RUN   TestB\n--- FAIL: TestB (0.00s)\n    --- FAIL: TestB/sub (0.00s)\n--- FAIL: TestA (0.01s)\n"
+
+    def test_keys_name_go_tests_or_hash_other_cases(self):
+        keys = collector.test_keys("allocation", "[sig-node] k8s.io/kubernetes/pkg/kubelet", self.UNIT_TEXT)
+        self.assertEqual(keys, ["pkg/kubelet/allocation.TestA", "pkg/kubelet/allocation.TestB"])
+        e2e = "Kubernetes e2e suite.[It] [sig-windows] [Feature:GMSA] GMSA should work"
+        a = collector.test_keys(e2e, "Kubernetes e2e suite", "[FAILED] boom")
+        b = collector.test_keys(e2e, "Kubernetes e2e suite", "[FAILED] a different error")
+        self.assertEqual(a, b)
+        self.assertRegex(a[0], r"^case\.[0-9a-f]{12}$")
+        # Tokens in an issue round-trip through the regex, without trailing punctuation.
+        found = collector.LOCAL_TEST_RE.findall(f"Signatures: sigwin-sig:{'a' * 12} sigwin-test:{keys[0]}. sigwin-test:{a[0]}")
+        self.assertEqual(found, [keys[0], a[0]])
+
+    def cluster(self, sig, keys):
+        tabs = [{"tab": "windows-unit-master", "priority": 1, "selected": {"new": True},
+                 "failures": [{"signature": sig, "name": "allocation", "excerpt": "", "setup": False, "test_keys": keys}]}]
+        return collector.build_clusters(tabs, self.open, [], self.closed)[0]
+
+    def setUp(self):
+        key = "pkg/kubelet/allocation.TestA"
+        self.open = [{"number": 2, "signatures": ["a" * 12], "test_keys": []},
+                     {"number": 3, "signatures": [], "test_keys": [key]}]
+        self.closed = [{"number": 9, "signatures": ["c" * 12], "test_keys": [], "state_reason": "not_planned",
+                        "closed_at": "2026-12-01T00:00:00Z", "days_closed": 7, "copilot_assigned": True}]
+
+    def test_an_open_issue_matches_by_test_key_when_the_signature_changed(self):
+        c = self.cluster("b" * 12, ["pkg/kubelet/allocation.TestA"])
+        self.assertEqual((c["local_issues"], c["closed_issues"]), ([3], []))
+        self.assertEqual(self.cluster("a" * 12, [])["local_issues"], [2])
+        self.assertEqual(self.cluster("d" * 12, ["pkg/kubelet/allocation.TestZ"])["local_issues"], [])
+
+    def test_a_recently_closed_issue_is_reported_with_how_it_was_closed(self):
+        c = self.cluster("c" * 12, [])
+        self.assertEqual(c["local_issues"], [])
+        self.assertEqual(c["closed_issues"], [{"number": 9, "state_reason": "not_planned",
+                                                "closed_at": "2026-12-01T00:00:00Z", "days_closed": 7,
+                                                "copilot_assigned": True}])
+
+    def test_closed_issues_come_from_the_lookback_window(self):
+        now = collector.parse_time("2026-12-08T00:00:00Z")
+        issue = lambda n, closed, reason: {"number": n, "title": "t", "html_url": "u", "labels": [], "comments": 0,
+                                            "body": f"sigwin-test:pkg/x.Test{n}", "assignees": [],
+                                            "closed_at": closed, "state_reason": reason}
+        issues = [issue(1, "2026-12-01T00:00:00Z", "completed"), issue(2, "2026-01-01T00:00:00Z", "completed"),
+                  issue(3, "2026-11-20T00:00:00Z", None)]
+        paths = []
+        with mock.patch.object(collector, "github_json", lambda path: paths.append(path) or issues):
+            got = collector.collect_closed_issues("me/repo", now)
+        self.assertIn("state=closed", paths[0])
+        self.assertEqual([(i["number"], i["state_reason"], i["days_closed"], i["test_keys"]) for i in got],
+                         [(1, "completed", 7, ["pkg/x.Test1"]), (3, "completed", 18, ["pkg/x.Test3"])])
+
+
 class JobResolutionTest(unittest.TestCase):
     def test_lookup_order_and_validation(self):
         overall_row = {"name": "ci-kubernetes-unit-windows-master.Overall"}

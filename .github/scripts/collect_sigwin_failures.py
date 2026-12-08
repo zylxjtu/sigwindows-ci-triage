@@ -62,6 +62,11 @@ ERROR_LINE_RE = re.compile(
     r"|\[FAILED\]|^\s+E\d{4} \d\d:\d\d:\d\d|\"level\":\"(error|fatal)\""
 )
 LOCAL_SIGNATURE_RE = re.compile(r"sigwin-sig:([0-9a-f]{12})")
+LOCAL_TEST_RE = re.compile(r"sigwin-test:([\w./-]+[\w])")
+FAIL_TEST_RE = re.compile(r"^\s*--- FAIL: (Test[^\s/]+)", re.M)
+# Issues closed this recently are reopened when their failure comes back; older ones are only linked.
+REOPEN_DAYS = 30
+CLOSED_LOOKBACK_DAYS = 180
 JOB_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]+$")
 DEFAULT_LOGS_PREFIX = "kubernetes-ci-logs/logs"
 PROW_TIMEOUT_RE = re.compile(r'"msg":"(Process did not finish before [^"]+)"')
@@ -475,6 +480,22 @@ def excerpt(text):
     return out if len(out) <= MAX_EXCERPT else out[:MAX_EXCERPT] + "\n...[truncated]"
 
 
+def test_keys(name, classname, text):
+    """Stable keys for the tests behind one JUnit failure, written into issues as `sigwin-test:` tokens so later
+    runs find the issue even when the error text, and with it the signature, changes.
+
+    A unit job records one case per package, so its keys are `<package dir>.<Go test>` for each `--- FAIL:` line.
+    Any other case, such as an e2e test or a package that failed without naming a test, gets one key from a hash
+    of its name, which may contain spaces and brackets."""
+    package = re.sub(r"^\[[^\]]*\]\s*", "", classname or "")
+    names = sorted(set(FAIL_TEST_RE.findall(text or "")))
+    if names:
+        directory = f"{package}/{name}".removeprefix("k8s.io/kubernetes/")
+        return [f"{directory}.{t}" for t in names]
+    digest = hashlib.sha1(f"{package}/{short_test_name(name)}".encode()).hexdigest()[:12]
+    return [f"case.{digest}"]
+
+
 def short_test_name(name):
     name = re.sub(r"^.*?suite\.", "", name)
     name = re.sub(r"\[[^\]]*\]", " ", name)
@@ -701,6 +722,7 @@ def collect_tab(tab, summary, args, last_triaged, out_dir):
             "source": source_frames(f["text"], f["classname"], f["name"], commit),
             "recurrence": find_recurrence(recurrence, f["classname"], f["name"]),
             "setup": bool(SETUP_TEST_RE.search(f["name"])),
+            "test_keys": test_keys(f["name"], f["classname"], f["text"]),
             "excerpt": excerpt(f["text"]),
         })
         full.append(f"===== {f['name']}\n{f['text']}\n")
@@ -737,28 +759,57 @@ def collect_tab_safe(tab, summary, args, last_triaged, out_dir):
                 "missing": []}
 
 
-def fetch_issues(repo, labels):
-    issues = github_json(
-        f"/repos/{repo}/issues?state=open&per_page=100&labels={urllib.parse.quote(labels)}"
-    )
+def parse_time(text):
+    try:
+        return datetime.datetime.fromisoformat(text.replace("Z", "+00:00")) if text else None
+    except ValueError:
+        return None
+
+
+def fetch_issues(repo, labels, state="open", since=None):
+    query = f"state={state}&per_page=100&labels={urllib.parse.quote(labels)}"
+    if since:
+        query += f"&since={since}"
+    issues = github_json(f"/repos/{repo}/issues?{query}")
     return [i for i in issues if "pull_request" not in i]
 
 
+def issue_record(repo, issue):
+    texts = [issue.get("body") or ""]
+    if issue.get("comments"):
+        comments = github_json(f"/repos/{repo}/issues/{issue['number']}/comments?per_page=100")
+        texts += [c.get("body") or "" for c in comments]
+    return {
+        "number": issue["number"],
+        "title": issue["title"],
+        "url": issue["html_url"],
+        "labels": [l["name"] for l in issue.get("labels", [])],
+        # A second coding-agent session on the same issue would duplicate work.
+        "copilot_assigned": any("copilot" in (a.get("login") or "").lower() for a in issue.get("assignees") or []),
+        "signatures": sorted({s for t in texts for s in LOCAL_SIGNATURE_RE.findall(t)}),
+        "test_keys": sorted({k for t in texts for k in LOCAL_TEST_RE.findall(t)}),
+    }
+
+
 def collect_local_issues(repo):
+    return [issue_record(repo, i) for i in fetch_issues(repo, "sigwin-ci")]
+
+
+def collect_closed_issues(repo, now=None):
+    """`sigwin-ci` issues closed in the last CLOSED_LOOKBACK_DAYS days, with how and when they were closed."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    cutoff = now - datetime.timedelta(days=CLOSED_LOOKBACK_DAYS)
+    since = cutoff.isoformat(timespec="seconds").replace("+00:00", "Z")
     out = []
-    for issue in fetch_issues(repo, "sigwin-ci"):
-        texts = [issue.get("body") or ""]
-        if issue.get("comments"):
-            comments = github_json(f"/repos/{repo}/issues/{issue['number']}/comments?per_page=100")
-            texts += [c.get("body") or "" for c in comments]
+    for issue in fetch_issues(repo, "sigwin-ci", state="closed", since=since):
+        closed_at = parse_time(issue.get("closed_at"))
+        if not closed_at or closed_at < cutoff:
+            continue
         out.append({
-            "number": issue["number"],
-            "title": issue["title"],
-            "url": issue["html_url"],
-            "labels": [l["name"] for l in issue.get("labels", [])],
-            # A second coding-agent session on the same issue would duplicate work.
-            "copilot_assigned": any("copilot" in (a.get("login") or "").lower() for a in issue.get("assignees") or []),
-            "signatures": sorted({s for t in texts for s in LOCAL_SIGNATURE_RE.findall(t)}),
+            **issue_record(repo, issue),
+            "state_reason": issue.get("state_reason") or "completed",
+            "closed_at": issue["closed_at"],
+            "days_closed": (now - closed_at).days,
         })
     return out
 
@@ -779,7 +830,7 @@ def collect_upstream_issues():
     return sorted(seen.values(), key=lambda i: i["number"], reverse=True)
 
 
-def build_clusters(tabs, local_issues, upstream):
+def build_clusters(tabs, local_issues, upstream, closed_issues=()):
     by_sig = {}
     priority = {t["tab"]: t.get("priority", 2) for t in tabs}
     for t in tabs:
@@ -787,24 +838,27 @@ def build_clusters(tabs, local_issues, upstream):
         if not sel.get("new"):
             continue
         entries = [
-            (f["signature"], f["name"], f["excerpt"], "setup" if f["setup"] else "test", f.get("sig"))
+            (f["signature"], f["name"], f["excerpt"], "setup" if f["setup"] else "test", f.get("sig"),
+             f.get("test_keys") or [])
             for f in t.get("failures", [])
         ]
         if t.get("infra_signature"):
             entries.append((
                 t["infra_signature"], f"{t.get('job')}.Overall",
-                t.get("job_timeout") or t.get("last_error_line") or "", t["outcome"], None,
+                t.get("job_timeout") or t.get("last_error_line") or "", t["outcome"], None, [],
             ))
-        for sig, name, ex, kind, owner in entries:
+        for sig, name, ex, kind, owner, keys in entries:
             c = by_sig.setdefault(sig, {
                 "signature": sig,
                 "priority": 2,
                 "kind": kind,
                 "tabs": [],
                 "tests": [],
+                "test_keys": [],
                 "sigs": [],
                 "example_excerpt": ex,
             })
+            c["test_keys"] = sorted(set(c["test_keys"]) | set(keys))
             if t["tab"] not in c["tabs"]:
                 c["tabs"].append(t["tab"])
             if name not in c["tests"]:
@@ -813,13 +867,18 @@ def build_clusters(tabs, local_issues, upstream):
                 c["sigs"].append(owner)
             c["priority"] = min(c["priority"], priority[t["tab"]])
 
-    sig_to_local = {}
-    for issue in local_issues:
-        for s in issue["signatures"]:
-            sig_to_local.setdefault(s, []).append(issue["number"])
+    # An issue tracks a cluster if it carries the cluster's signature or a test key of its tests: the signature
+    # changes with the error text, the test keys don't.
+    def tracks(issue, c):
+        return c["signature"] in issue["signatures"] or bool(set(c["test_keys"]) & set(issue.get("test_keys", [])))
+
     upstream_text = {i["number"]: (i["title"] + "\n" + i["body_excerpt"]).lower() for i in upstream}
     for c in by_sig.values():
-        c["local_issues"] = sig_to_local.get(c["signature"], [])
+        c["local_issues"] = sorted(i["number"] for i in local_issues if tracks(i, c))
+        c["closed_issues"] = [
+            {k: i[k] for k in ("number", "state_reason", "closed_at", "days_closed", "copilot_assigned")}
+            for i in sorted(closed_issues, key=lambda i: i["closed_at"], reverse=True) if tracks(i, c)
+        ]
         keys = [k[:60] for k in (short_test_name(n) for n in c["tests"]) if len(k) >= 25]
         c["upstream_candidates"] = [n for n, text in upstream_text.items() if any(k in text for k in keys)]
     return sorted(
@@ -932,6 +991,11 @@ def main():
         local_issues = []
         errors.append(f"local issues: {e}")
     try:
+        closed_issues = collect_closed_issues(args.repo)
+    except FetchError as e:
+        closed_issues = []
+        errors.append(f"closed issues: {e}")
+    try:
         upstream = collect_upstream_issues()
     except FetchError as e:
         upstream = []
@@ -969,13 +1033,14 @@ def main():
             }
             for t in results
         ],
-        "clusters": build_clusters(results, local_issues, upstream),
+        "clusters": build_clusters(results, local_issues, upstream, closed_issues),
         "state_token": token,
         "state": {"applied_from_previous_run": applied, "notes": state_notes},
         "errors": errors,
     }
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
     (out_dir / "local_issues.json").write_text(json.dumps(local_issues, indent=2))
+    (out_dir / "closed_issues.json").write_text(json.dumps(closed_issues, indent=2))
     (out_dir / "upstream_issues.json").write_text(json.dumps(upstream, indent=2))
 
     report = render_summary(manifest["tabs"], len(manifest["clusters"]))

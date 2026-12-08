@@ -114,9 +114,24 @@ the whole dashboard. For each tab it:
 5. Classifies the build as `test_failures`, `setup_failure`, `job_timeout`, `no_junit`, or
    `infra_failure`.
 
-It then groups failures across tabs by a normalized error signature, matches signatures to open
-`sigwin-ci` issues (via `sigwin-sig:` tokens in issue bodies and comments), and lists open
-`kubernetes/kubernetes` `sig/windows` failing-test and flake issues. Results go to
+It then groups failures across tabs by a normalized error signature and matches each group to `sigwin-ci`
+issues, open ones and those closed in the last 180 days, through the tokens on their `Signatures:` line (in bodies
+and comments): `sigwin-sig:` for the error signature, and `sigwin-test:` for each failing test
+(`pkg/kubelet/allocation.TestX` for a unit test, a hash of the name for others). The test tokens still match when
+the error text, and with it the signature, changes. It also lists open `kubernetes/kubernetes` `sig/windows`
+failing-test and flake issues.
+
+What triage does with a failure, by its best match:
+
+| Match | Triage |
+|---|---|
+| An open issue | Comments on it with the new build and evidence; no new issue |
+| An issue closed as not planned or duplicate | Nothing: a human decided |
+| An issue closed as completed in the last 30 days | Reopens it with a `Regressed:` comment. If Copilot is still assigned from the first fix, it's removed, so a `fix-candidate` gets a new Copilot fix in the same run |
+| An issue closed as completed earlier | New issue starting "Regression of #N" |
+| Nothing | New issue |
+
+The matching misses an upstream PR that already fixes a failure, so keep the local issue open until that PR merges. Results go to
 `/tmp/gh-aw/agent/sigwin/`.
 
 It also writes a status table to the run's step summary. Each row is a tab's latest finished build, with passing
@@ -185,7 +200,8 @@ supported repository, confirmed by reading the cited source. In the same run, th
 to the Copilot coding agent, which works for up to 59 minutes and opens a draft PR in the matching fork:
 
 - **Gate:** gh-aw assigns only issues that carry both `sigwin-ci` and `fix-candidate` at assignment time, at most 5
-  per run, and only to the four forks. An issue already assigned to Copilot is never assigned again.
+  per run, and only to the four forks. An issue already assigned to Copilot is never assigned again, except a
+  regression that triage reopened and removed Copilot from.
 - **Fresh base:** before the agent runs, [`sync_fork_bases.py`](.github/scripts/sync_fork_bases.py) points a
   `sigwin-ci-base` branch in each fork at the tip of upstream's default branch, fast-forward only. The coding agent
   branches from it (one `copilot/…` branch per issue) and targets its draft PR at it, so fixes start from current
