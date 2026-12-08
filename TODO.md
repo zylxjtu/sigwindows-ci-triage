@@ -79,6 +79,16 @@
       `.github/sigwin-presubmits.json`.
 - [ ] **Verify fixes in the other forks** through `windows-testing` and `cluster-api-provider-azure` presubmits, with
       their own tab mapping.
+- [ ] **Combine verified drafts by category**, for example every passed fix for `windows-unit-master`, into one
+      upstream PR, the way kubernetes/kubernetes#144761 combined five unit-test fixes by hand. Today each fix gets its
+      own draft (#144760 duplicated part of #144761). Open questions:
+  - When to combine: on demand (a workflow input listing the category), or automatically once N fixes in a category
+    have passed.
+  - How: one commit per fix on a new branch, keeping each fix reviewable, then one Prow round on the combined
+    branch, since fixes that pass alone can conflict or interact.
+  - Afterwards: close the individual drafts and fork PRs with a link to the combined PR, and point each issue at it.
+  - Review cost: one PR spanning several OWNERS areas (kubelet, apiserver) needs approvers from each, and reviewers
+    may ask for a split; keep categories to one Prow job.
 
 ## Future
 
