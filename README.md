@@ -131,7 +131,12 @@ What triage does with a failure, by its best match:
 | An issue closed as completed earlier | New issue starting "Regression of #N" |
 | Nothing | New issue |
 
-The matching misses an upstream PR that already fixes a failure, so keep the local issue open until that PR merges. Results go to
+It also looks for open `kubernetes/kubernetes` PRs that already fix each failure: PRs whose title or description
+names the failing Go test and that change files in its package (for an e2e test, the longest plain part of its name,
+and files under `test/e2e`). Naming the test isn't enough: #142372 lists the failing swap test but only changes
+`pkg/kubelet/userns`. Our own verification drafts are skipped. Such a failure is labeled `upstream-fix`, its issue
+links the PRs, and it never gets a Copilot fix. If the PR closes or merges while the test still fails, the next run
+investigates it again. A PR that fixes a failure without naming the test is missed. Results go to
 `/tmp/gh-aw/agent/sigwin/`.
 
 It also writes a status table to the run's step summary. Each row is a tab's latest finished build, with passing
@@ -495,6 +500,7 @@ Issue labels, in this repository:
 | `fix-candidate` | Product bug, test bug, or CI/job config, at high confidence, in a supported repository, confirmed by reading the cited source. Starts an automatic draft PR. |
 | `infra-flake` | Infrastructure or flaky failure; no code fix proposed |
 | `needs-human` | Anything else: unknown cause, medium or low confidence, another owning repository, or missing evidence |
+| `upstream-fix` | An open `kubernetes/kubernetes` PR already fixes the failure; no automatic Copilot fix |
 | `ready-for-fix` | Added by you to request a draft PR for an issue the automation didn't fix |
 | `triage-pinned` | Human-set triage label; the workflow comments but never relabels |
 

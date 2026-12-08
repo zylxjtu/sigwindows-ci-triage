@@ -61,14 +61,14 @@ safe-outputs:
     pull-requests: false
     max: 10
   add-labels:
-    allowed: [fix-candidate, infra-flake, needs-human]
+    allowed: [fix-candidate, infra-flake, needs-human, upstream-fix]
     max-labels: 1                 # each call adds exactly one triage label
     pull-requests: false
     required-labels: [sigwin-ci]  # only issues this workflow created
     target: "*"
     max: 10
   remove-labels:
-    allowed: [fix-candidate, infra-flake, needs-human]
+    allowed: [fix-candidate, infra-flake, needs-human, upstream-fix]
     required-labels: [sigwin-ci]
     pull-requests: false
     target: "*"
@@ -121,7 +121,7 @@ runbook URLs only when you need more than the collected excerpts.
 
 | File | Contents |
 |---|---|
-| `manifest.json` | Per tab: `priority` (1 or 2), the `latest_build` and its `result` with JUnit `passed`, `failed`, and `total` counts, `recent` results (newest first; P pass, F fail, K flaky, R running), the selected build (the latest finished build, selected only if it failed), whether it is `new` since the last triage, and its `outcome` (`test_failures`, `setup_failure`, `job_timeout`, `no_junit`, `infra_failure`). `clusters` groups new failures by error `signature` across tabs, with the `test_keys` of their tests, `local_issues` (open issues that carry the signature or one of the test keys), and `closed_issues` (issues closed in the last 180 days that do, newest first, with `state_reason`, `days_closed`, and `copilot_assigned`); a cluster's `priority` is that of its highest-priority tab. |
+| `manifest.json` | Per tab: `priority` (1 or 2), the `latest_build` and its `result` with JUnit `passed`, `failed`, and `total` counts, `recent` results (newest first; P pass, F fail, K flaky, R running), the selected build (the latest finished build, selected only if it failed), whether it is `new` since the last triage, and its `outcome` (`test_failures`, `setup_failure`, `job_timeout`, `no_junit`, `infra_failure`). `clusters` groups new failures by error `signature` across tabs, with the `test_keys` of their tests, `local_issues` (open issues that carry the signature or one of the test keys), and `closed_issues` (issues closed in the last 180 days that do, newest first, with `state_reason`, `days_closed`, and `copilot_assigned`), and `upstream_prs` (open `kubernetes/kubernetes` PRs that name a failing test and change files in its package, or under `test/e2e`; `upstream_prs_checked` is false when the lookup failed); a cluster's `priority` is that of its highest-priority tab. |
 | `tabs/{TAB}.json` | Selected build: Prow link, result, tested revision, `repo_commits` (the commit of each repository the job tested, including `kubernetes/kubernetes`), artifact directories, and failed tests with excerpt, source location, `source` (up to 3 cited Kubernetes source lines at the tested commit, each with a `url` permalink and a `raw_url`), owning SIG and feature, recurrence in recent builds, signature, and `test_keys`. |
 | `tabs/{TAB}.failures.txt` | Full JUnit failure text. |
 | `tabs/{TAB}.build-log.txt` | Ginkgo summary, result lines, error windows, and tail of `build-log.txt`. |
@@ -138,7 +138,7 @@ runbook URLs only when you need more than the collected excerpts.
   `awk`, `cut`, `cp`, `mkdir`, and heredocs. Do not retry a denied command; use an allowed one instead.
 - Query JSON with `jq`. For example, in `/tmp/gh-aw/agent/sigwin/`:
   - `jq '.tabs[] | select(.new) | {tab, priority, outcome, failed, total}' manifest.json`
-  - `jq '.clusters[] | {signature, priority, kind, tabs, tests, test_keys, sigs, local_issues, closed_issues, upstream_candidates}' manifest.json`
+  - `jq '.clusters[] | {signature, priority, kind, tabs, tests, test_keys, sigs, local_issues, closed_issues, upstream_prs, upstream_prs_checked, upstream_candidates}' manifest.json`
   - `jq '.failures[] | {name, location, recurrence, signature, excerpt}' tabs/{TAB}.json`
   - `jq '.failures[] | {name, source}' tabs/{TAB}.json`
 - Read source lines with `curl` from `raw.githubusercontent.com`, for example lines 530 to 560:
@@ -161,10 +161,17 @@ runbook URLs only when you need more than the collected excerpts.
    on its own, because a merged issue is only as confident as its weakest part and gets no automatic fix.
    A merged root cause takes the highest priority of its clusters.
 3. For each root cause:
+   - **Fixed upstream** (`upstream_prs` is not empty): an open upstream PR already fixes it, so it never gets a
+     Copilot fix. Handle the local issue as below (tracked, closed, or new), with these differences: the label is
+     `upstream-fix` (relabel an open issue that has another triage label), every comment and new issue links the
+     PRs, a reopened issue keeps its assignees, and a new issue needs no deep investigation: give the failure
+     evidence and the PRs, and say what each changes.
    - **Tracked here** (the cluster has `local_issues`, or an open local issue clearly describes it): add
      one comment with the new tabs, build links, any new evidence, and the new signature and test tokens. Do
      not create an issue. If the new evidence changes the issue's classification, relabel it as described in
-     step 5.
+     step 5. If the issue is labeled `upstream-fix` but `upstream_prs` is empty and `upstream_prs_checked` is
+     true, the upstream PR was closed or merged and the test still fails: investigate it like a new root cause and
+     relabel it.
    - **Closed here** (no `local_issues`, but `closed_issues`; go by the newest):
      - `state_reason` is `not_planned` or `duplicate`: a human decided. Do nothing: no issue, no comment, no
        reopening. Name it in the final `noop` message.
@@ -208,6 +215,7 @@ runbook URLs only when you need more than the collected excerpts.
 
    | Classification | Condition | Label |
    |---|---|---|
+   | Any: an open upstream PR fixes it | The cluster has `upstream_prs` | `upstream-fix` |
    | Product bug, test bug, or CI/job config | Confidence high, the owning repo is one of the four in the runbook, and you read the cited source at the tested commit and it supports the diagnosis | `fix-candidate` |
    | Infra/flake: infrastructure failures, Prow timeouts, or flakes (low `recurrence` in recent builds) | Any confidence | `infra-flake` |
    | Anything else: unknown, medium or low confidence, another owning repo, missing or contradictory evidence, or source that could not be read or does not support the diagnosis | | `needs-human` |
@@ -236,6 +244,8 @@ runbook URLs only when you need more than the collected excerpts.
    priority 1 first.
    - New issue: give it a `temporary_id` in `create_issue`, for example `aw_fix1`, and pass that ID as
      `issue_number` to `assign_to_agent`.
+   - Never for a root cause whose clusters have `upstream_prs`, or have `upstream_prs_checked` false: the fix may
+     already exist.
    - Existing issue: only one you relabeled to `fix-candidate` in this run, or reopened as a regression in this
      run with the `fix-candidate` label, whose `copilot_assigned` is false or from which you removed Copilot in
      this run. Emit `unassign_from_user` before `assign_to_agent`. Never assign an issue that still has Copilot

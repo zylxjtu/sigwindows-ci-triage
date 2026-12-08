@@ -119,6 +119,11 @@ Each build gets an outcome: `test_failures`, `setup_failure`, `job_timeout`, `no
   (`unassign-from-user`, limited to `copilot-swe-agent[bot]`) so the regression can get a new fix; older ones get a
   new issue that links them. gh-aw applies safe outputs in the order the agent emits them, so the unassignment
   precedes the new assignment.
+- Open `kubernetes/kubernetes` PRs are searched per failing test (`in:title,body`, one search every 2.5 seconds for
+  the 30-a-minute limit) and kept only if they change files in the test's package, or under `test/e2e` for e2e
+  tests; `sigwin-verify/` drafts are skipped. A match labels the failure `upstream-fix` and blocks Copilot. A failed
+  lookup marks the cluster unchecked, which also blocks Copilot for that run. Package-level and infrastructure
+  failures aren't searched, since bare package or job names match hundreds of PRs.
 - Open `kubernetes/kubernetes` issues labeled `sig/windows` with `kind/failing-test` or `kind/flake` are fetched
   directly, because the agent's integrity filter would hide those from non-members.
 

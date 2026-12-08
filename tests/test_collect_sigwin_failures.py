@@ -285,6 +285,49 @@ class IssueMatchTest(unittest.TestCase):
                          [(1, "completed", 7, ["pkg/x.Test1"]), (3, "completed", 18, ["pkg/x.Test3"])])
 
 
+class UpstreamPRTest(unittest.TestCase):
+    E2E = "Kubernetes e2e suite.[It] [sig-windows] [Feature:GMSA] [Serial] GMSA support works end to end [Slow]"
+
+    def test_search_terms_use_test_names_never_bare_packages(self):
+        unit = {"kind": "test", "tests": ["kubelet"], "test_keys": ["pkg/kubelet.TestSwap", "case.0123456789ab"]}
+        self.assertEqual(collector.upstream_search_terms(unit), [("TestSwap", "pkg/kubelet")])
+        e2e = {"kind": "test", "tests": [self.E2E], "test_keys": ["case.0123456789ab"]}
+        self.assertEqual(collector.upstream_search_terms(e2e), [("GMSA support works end to end", "test/e2e")])
+        package_only = {"kind": "test", "tests": ["kubelet"], "test_keys": ["case.0123456789ab"]}
+        infra = {"kind": "job_timeout", "tests": ["ci-job.Overall"], "test_keys": []}
+        self.assertEqual((collector.upstream_search_terms(package_only), collector.upstream_search_terms(infra)), ([], []))
+        self.assertEqual(collector.test_keys("tools", "k8s.io/client-go", "--- FAIL: TestX (0.00s)"),
+                         ["staging/src/k8s.io/client-go/tools.TestX"])
+
+    def test_only_prs_changing_the_test_package_count(self):
+        prs = {
+            144761: ("zylxjtu", "fix-windows-unit-tests", ["pkg/kubelet/kubelet_pods_test.go"]),
+            142372: ("other", "userns", ["pkg/kubelet/userns/mapping.go"]),  # names the test, fixes something else
+            144760: ("zylxjtu", "sigwin-verify/pr-3", ["pkg/kubelet/kubelet_pods_test.go"]),  # our own draft
+        }
+
+        def fake(path):
+            if path.startswith("/search/issues"):
+                return {"items": [{"number": n} for n in prs]}
+            n = int(path.split("/")[5])
+            author, ref, files = prs[n]
+            if path.endswith("/files?per_page=100"):
+                return [{"filename": f} for f in files]
+            return {"title": f"PR {n}", "html_url": f"u{n}", "user": {"login": author}, "head": {"ref": ref}}
+
+        clusters = [{"kind": "test", "tests": ["kubelet"], "test_keys": ["pkg/kubelet.TestSwap"]}]
+        errors = []
+        with mock.patch.object(collector, "github_json", fake):
+            collector.find_upstream_prs(clusters, errors, sleep=lambda _: None)
+        self.assertEqual(([p["number"] for p in clusters[0]["upstream_prs"]], clusters[0]["upstream_prs_checked"]),
+                         ([144761], True))
+        # A failed lookup leaves the cluster unchecked, so no fix starts on a guess.
+        with mock.patch.object(collector, "github_json", side_effect=collector.FetchError("HTTP 403 rate limited", True)):
+            collector.find_upstream_prs(clusters, errors, sleep=lambda _: None)
+        self.assertEqual((clusters[0]["upstream_prs"], clusters[0]["upstream_prs_checked"]), ([], False))
+        self.assertIn("TestSwap", errors[-1])
+
+
 class JobResolutionTest(unittest.TestCase):
     def test_lookup_order_and_validation(self):
         overall_row = {"name": "ci-kubernetes-unit-windows-master.Overall"}

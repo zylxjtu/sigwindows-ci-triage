@@ -18,6 +18,11 @@
       Copilot again starts a new session. Issues filed before Dec 8 carry no `sigwin-test:` tokens until triage next
       comments on them.
 
+- [x] **See upstream PRs.** The collector finds open `kubernetes/kubernetes` PRs that name a failing test and change its
+      package; such failures get `upstream-fix` and no Copilot fix. Checked on Dec 8: all five unit failures map to
+      #144761, and #142372 (names the swap test, changes `pkg/kubelet/userns`) is excluded.
+- [ ] **Watch the first run with `upstream-fix`**: #2–#5 and #7 should be relabeled and linked to #144761.
+
 ## Fix path
 
 - [x] **Add the `GH_AW_AGENT_TOKEN` secret** (fine-grained token for this repo and the four forks; see the README).

@@ -67,6 +67,8 @@ FAIL_TEST_RE = re.compile(r"^\s*--- FAIL: (Test[^\s/]+)", re.M)
 # Issues closed this recently are reopened when their failure comes back; older ones are only linked.
 REOPEN_DAYS = 30
 CLOSED_LOOKBACK_DAYS = 180
+VERIFY_BRANCH_PREFIX = "sigwin-verify/"
+SEARCH_SPACING_SECONDS = 2.5
 JOB_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]+$")
 DEFAULT_LOGS_PREFIX = "kubernetes-ci-logs/logs"
 PROW_TIMEOUT_RE = re.compile(r'"msg":"(Process did not finish before [^"]+)"')
@@ -484,16 +486,22 @@ def test_keys(name, classname, text):
     """Stable keys for the tests behind one JUnit failure, written into issues as `sigwin-test:` tokens so later
     runs find the issue even when the error text, and with it the signature, changes.
 
-    A unit job records one case per package, so its keys are `<package dir>.<Go test>` for each `--- FAIL:` line.
+    A unit job records one case per package, so its keys are `<package dir>.<Go test>` for each `--- FAIL:` line,
+    with the directory as it is in kubernetes/kubernetes (`staging/src/` for other k8s.io modules).
     Any other case, such as an e2e test or a package that failed without naming a test, gets one key from a hash
     of its name, which may contain spaces and brackets."""
     package = re.sub(r"^\[[^\]]*\]\s*", "", classname or "")
     names = sorted(set(FAIL_TEST_RE.findall(text or "")))
     if names:
-        directory = f"{package}/{name}".removeprefix("k8s.io/kubernetes/")
-        return [f"{directory}.{t}" for t in names]
+        return [f"{repo_dir(f'{package}/{name}')}.{t}" for t in names]
     digest = hashlib.sha1(f"{package}/{short_test_name(name)}".encode()).hexdigest()[:12]
     return [f"case.{digest}"]
+
+
+def repo_dir(import_path):
+    if import_path.startswith("k8s.io/kubernetes/"):
+        return import_path.removeprefix("k8s.io/kubernetes/")
+    return f"staging/src/{import_path}" if import_path.startswith("k8s.io/") else import_path
 
 
 def short_test_name(name):
@@ -814,6 +822,73 @@ def collect_closed_issues(repo, now=None):
     return out
 
 
+def upstream_search_terms(cluster):
+    """(phrase, directory) pairs to find open upstream PRs for a cluster: each Go test name with its package, and for
+    an e2e test the longest plain part of its name with `test/e2e`. Package-level failures without test names and
+    infrastructure failures get none: a bare package or job name would match hundreds of PRs."""
+    terms = []
+    for key in cluster.get("test_keys", []):
+        if not key.startswith("case."):
+            directory, _, test = key.rpartition(".")
+            terms.append((test, directory))
+    if not terms and cluster.get("kind") == "test":
+        for name in cluster.get("tests", []):
+            if " " not in name:
+                continue
+            parts = [p.strip() for p in re.split(r"\[[^\]]*\]", re.sub(r"^.*?suite\.", "", name))]
+            best = re.sub(r'["\\]', " ", max(parts, key=len, default=""))[:100].strip()
+            if len(best) >= 20:
+                terms.append((best, "test/e2e"))
+    return terms
+
+
+def find_upstream_prs(clusters, errors, sleep=time.sleep):
+    """Attach `upstream_prs`: open kubernetes/kubernetes PRs that name a failing test in their title or description and
+    change files where that test lives. Naming alone isn't enough: kubernetes/kubernetes#142372 lists a failing kubelet
+    test but only changes pkg/kubelet/userns. Verification drafts are skipped; their issue tracks them already.
+    `upstream_prs_checked` is false when a lookup failed, so the agent doesn't start a fix that may already exist."""
+    found, pulls = {}, {}
+
+    def search(phrase):
+        if phrase not in found:
+            if found:
+                sleep(SEARCH_SPACING_SECONDS)  # the search API allows 30 requests a minute
+            q = f'repo:{UPSTREAM_REPO} is:pr is:open in:title,body "{phrase}"'
+            items = github_json(f"/search/issues?q={urllib.parse.quote(q)}&per_page=20").get("items", [])
+            found[phrase] = [i["number"] for i in items]
+        return found[phrase]
+
+    def pull(n):
+        if n not in pulls:
+            pr = github_json(f"/repos/{UPSTREAM_REPO}/pulls/{n}")
+            files = github_json(f"/repos/{UPSTREAM_REPO}/pulls/{n}/files?per_page=100")
+            pulls[n] = {"pr": pr, "files": [f["filename"] for f in files]}
+        return pulls[n]
+
+    for c in clusters:
+        c["upstream_prs"], c["upstream_prs_checked"] = [], True
+        seen = set()
+        for phrase, directory in upstream_search_terms(c):
+            try:
+                for n in search(phrase):
+                    p = pull(n)
+                    if n in seen or p["pr"]["head"]["ref"].startswith(VERIFY_BRANCH_PREFIX):
+                        continue
+                    if directory == "test/e2e":
+                        hit = any(f.startswith("test/e2e") for f in p["files"])
+                    else:
+                        hit = any(os.path.dirname(f) == directory for f in p["files"])
+                    if hit:
+                        seen.add(n)
+                        c["upstream_prs"].append({
+                            "number": n, "title": p["pr"]["title"], "url": p["pr"]["html_url"],
+                            "author": p["pr"]["user"]["login"], "draft": p["pr"].get("draft", False),
+                        })
+            except (FetchError, KeyError) as e:
+                c["upstream_prs_checked"] = False
+                errors.append(f"upstream PRs for {phrase!r}: {e}")
+
+
 def collect_upstream_issues():
     seen = {}
     for kind in ("kind/failing-test", "kind/flake"):
@@ -1008,6 +1083,8 @@ def main():
     for t in results:
         (out_dir / "tabs" / f"{safe_name(t['tab'])}.json").write_text(json.dumps(t, indent=2))
 
+    clusters = build_clusters(results, local_issues, upstream, closed_issues)
+    find_upstream_prs(clusters, errors)
     manifest = {
         "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "dashboard": args.dashboard,
@@ -1033,7 +1110,7 @@ def main():
             }
             for t in results
         ],
-        "clusters": build_clusters(results, local_issues, upstream, closed_issues),
+        "clusters": clusters,
         "state_token": token,
         "state": {"applied_from_previous_run": applied, "notes": state_notes},
         "errors": errors,
