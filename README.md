@@ -25,6 +25,7 @@ remaining and planned work.
 | Automatic fix | Same triage run | For up to 5 high-confidence `fix-candidate` issues per run, assigns the Copilot coding agent, which opens a draft PR in the fork of the owning repository: `zylxjtu/kubernetes`, `windows-testing`, `test-infra`, or `cluster-api-provider-azure`. See [Automatic fixes](#automatic-fixes). |
 | Manual fix ([`sigwin-ci-fix.md`](.github/workflows/sigwin-ci-fix.md)) | You add `ready-for-fix` | For any other issue you want fixed, for example a reviewed `needs-human` issue or one you filed yourself: assigns the coding agent the same way. |
 | Upstream verification ([`prow_verify.py`](.github/scripts/prow_verify.py)) | Started by the triage or fix workflow just before it assigns Copilot, or manual; then keeps watching | For `zylxjtu/kubernetes` fixes: has Copilot code review check each new version, then runs the matching SIG Windows Prow presubmits through one quiet upstream draft PR. A round passes when the issue's failures are fixed and nothing new fails; remaining failures go back to Copilot, up to 3 rounds. See [Upstream verification](#upstream-verification). |
+| Status ([`sigwin_status.py`](.github/scripts/sigwin_status.py)) | After each triage or fix run, after each verification pass that changed something, every 6 hours, or manual | Rewrites one pinned issue, **SIG Windows CI status**, with everything below in one page. See [Operating](#operating). |
 | Submit | You | Review the verified change, rewrite the commit message, and mark the upstream draft ready for review. See the [example](#example-one-failure-end-to-end). |
 
 Investigation guidance shared by the workflows lives in
@@ -445,6 +446,21 @@ restart it by hand with `reset`.
    [TODO.md](TODO.md)).
 
 ## Operating
+
+Start at the pinned **SIG Windows CI status** issue in this repository, labeled `sigwin-status`. It lists:
+
+- **Needs you:** upstream drafts waiting for handoff, verification that stopped, fork PRs whose draft is closed,
+  `needs-human` issues, and a failed latest triage run.
+- **Open issues:** one row per `sigwin-ci` issue with its triage label, whether Copilot is assigned, its latest fork
+  PR, the verification phase and round, and the upstream draft.
+- **Closed in the last 7 days**, with how each was closed.
+- **Recent runs** of triage, the fix workflow, and verification, with links.
+
+[`sigwin-status.yml`](.github/workflows/sigwin-status.yml) rewrites it when a triage or fix run finishes and every 6
+hours; the verification watcher rewrites it after each pass that posted a status comment. Edits notify nobody, so
+it's a page to check, not an alert; the mentions from `github-actions[bot]` on fork PRs are the alerts. To refresh it
+now: `gh workflow run sigwin-status.yml -R zylxjtu/sigwindows-ci-triage`, or print it without writing:
+`GH_TOKEN=... python3 .github/scripts/sigwin_status.py --dry-run`.
 
 Triage, from this repository:
 

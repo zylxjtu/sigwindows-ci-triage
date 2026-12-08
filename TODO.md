@@ -23,6 +23,9 @@
       #144761, and #142372 (names the swap test, changes `pkg/kubelet/userns`) is excluded.
 - [ ] **Watch the first run with `upstream-fix`**: #2–#5 and #7 should be relabeled and linked to #144761.
 
+- [x] **One status page.** The pinned `sigwin-status` issue, rewritten after each triage or fix run and each
+      verification pass that changed something.
+
 ## Fix path
 
 - [x] **Add the `GH_AW_AGENT_TOKEN` secret** (fine-grained token for this repo and the four forks; see the README).

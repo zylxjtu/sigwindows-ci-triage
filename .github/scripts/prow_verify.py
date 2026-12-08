@@ -559,11 +559,13 @@ class Verifier:
         self.reset = False
         self.open_count = None  # verification drafts open upstream, counted once per pass
         self.waiting = False  # set when a handled PR will move on without a human
+        self.posts = 0  # status comments posted, so the status issue is refreshed only after a change
 
     # --- state -------------------------------------------------------------------------------------------
 
     def post_state(self, n, state, text):
         self.gh.write("POST", f"/repos/{self.fork}/issues/{n}/comments", {"body": f"{text}\n\n{render_marker(state)}"})
+        self.posts += 1
         self.waiting = state.get("phase") in WAITING_PHASES
         return f"#{n}: {state.get('phase')} — {text.splitlines()[0][:160]}"
 
@@ -1035,6 +1037,15 @@ def run_pass(v, gh, args, reset):
     return prs, lines, failed, waiting
 
 
+def refresh_status(gh, issue_repo):
+    """Rewrite the status issue in the triage repository. Its failure must not fail verification."""
+    try:
+        import sigwin_status
+        sigwin_status.refresh(gh, issue_repo)
+    except Exception as e:  # noqa: BLE001
+        print(f"Couldn't refresh the status issue: {e}", flush=True)
+
+
 def run_created_at(gh, fork):
     """When this workflow run was queued: a watcher waits for Copilot PRs opened after that."""
     run_id = os.environ.get("GITHUB_RUN_ID")
@@ -1084,7 +1095,10 @@ def main():
     passes, any_failed = 0, False
     while True:
         passes += 1
+        posts = v.posts
         prs, lines, failed, waiting = run_pass(v, gh, args, reset=args.reset and passes == 1)
+        if v.posts > posts and not dry_run:
+            refresh_status(gh, args.issue_repo)
         if expecting_copilot(prs, since, args.wait_for_copilot, utc_now()):
             waiting = True
             lines.append(f"Waiting for Copilot to open a PR (up to {args.wait_for_copilot} minutes).")

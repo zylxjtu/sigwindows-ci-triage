@@ -1,0 +1,34 @@
+name: SIG Windows CI status
+
+# Rewrites the pinned "SIG Windows CI status" issue: what needs you, every open sigwin-ci issue with its Copilot fix,
+# verification phase, and upstream draft, and the latest runs. The verification watcher in the fork also rewrites
+# it after each pass that changed something.
+on:
+  workflow_run:
+    workflows: ["SIG Windows CI triage", "Hand off a fix to the Copilot coding agent"]
+    types: [completed]
+  workflow_dispatch:
+  # Fallback only: GitHub can delay schedules on quiet repositories by hours.
+  schedule:
+    - cron: "37 */6 * * *"
+
+permissions:
+  contents: read
+  issues: write
+  actions: read
+  pull-requests: read
+
+concurrency:
+  group: sigwin-status
+  cancel-in-progress: false
+
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Rewrite the status issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/sigwin_status.py

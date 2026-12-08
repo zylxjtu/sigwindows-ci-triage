@@ -1,0 +1,92 @@
+import datetime
+import importlib.util
+import pathlib
+import sys
+import unittest
+
+SCRIPTS = pathlib.Path(__file__).resolve().parents[1] / ".github" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+spec = importlib.util.spec_from_file_location("sigwin_status", SCRIPTS / "sigwin_status.py")
+st = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(st)
+
+NOW = datetime.datetime(2026, 12, 8, 18, 0, tzinfo=datetime.timezone.utc)
+
+
+def issue(n, labels=(), copilot=False):
+    return {"number": n, "title": f"[sigwin-ci] issue {n}", "html_url": f"i{n}", "updated_at": "2026-12-08T04:22:00Z",
+            "labels": [{"name": l} for l in ("sigwin-ci", *labels)],
+            "assignees": [{"login": "Copilot"}] if copilot else []}
+
+
+def pr(n, issue_n, phase, state="OPEN", draft=None):
+    return {"fork": "me/kubernetes", "number": n, "title": "t", "state": state, "url": f"p{n}", "updated": "",
+            "issues": [issue_n], "phase": phase, "round": 1, "draft": draft}
+
+
+def run(conclusion, event="schedule"):
+    return {"id": 1, "html_url": "r", "created_at": "2026-12-08T04:17:00Z", "event": event, "status": "completed",
+            "conclusion": conclusion}
+
+
+class StatusTest(unittest.TestCase):
+    def test_report_joins_issues_to_fixes_and_lists_what_needs_the_owner(self):
+        data = {
+            "open": [issue(2, ["fix-candidate", "ready-for-fix"], copilot=True), issue(3, ["upstream-fix"]),
+                     issue(4, ["needs-human"]), issue(5, ["fix-candidate"], copilot=True)],
+            "closed": [],
+            "prs": [pr(7, 2, "passed", draft={"number": 99, "url": "d99", "open": True, "merged": False}),
+                    pr(8, 3, "passed", draft={"number": 98, "url": "d98", "open": False, "merged": False}),
+                    pr(9, 5, "needs-human")],
+            "runs": {"Triage": [run("failure")]},
+            "errors": [],
+        }
+        body = st.render(data, NOW)
+        todo = body.split("## Open issues")[0]
+        for text in ("Hand off upstream draft [#99](d99)", "Close [kubernetes#8](p8)", "Verification stopped on [kubernetes#9](p9)",
+                     "1 issues labeled `needs-human`: [#4](i4)", "ended `failure`"):
+            self.assertIn(text, todo)
+        self.assertIn("| [#2](i2) issue 2 | `fix-candidate` `ready-for-fix` | ✔ | [kubernetes#7](p7) (open) "
+                      "| ✅ passed, round 1 | [#99](d99) (open) |", body)
+        self.assertIn("| [#4](i4) issue 4 | `needs-human` | – | – | – | – |", body)
+        self.assertTrue(body.startswith(st.MARKER))
+
+    def test_skipped_fix_runs_are_dropped(self):
+        class Fake:
+            def get(self, path):
+                return {"workflow_runs": [run("skipped", "issues"), run("success", "issues"), run("skipped", "issues")]}
+        self.assertEqual([r["conclusion"] for r in st.workflow_runs(Fake(), "me/t", "fix.yml", 3)], ["success"])
+
+    def test_refresh_rewrites_the_marked_issue_or_creates_one(self):
+        class Fake:
+            def __init__(self, existing):
+                self.existing, self.writes = existing, []
+
+            def get(self, path):
+                if "labels=sigwin-status" in path:
+                    return self.existing
+                if "/actions/workflows/" in path:
+                    return {"workflow_runs": []}
+                return []
+
+            def get_all(self, path):
+                return []
+
+            def graphql(self, query, **variables):
+                return {"repository": {"pullRequests": {"nodes": []}}}
+
+            def write(self, method, path, body=None, fake=None):
+                self.writes.append((method, path))
+                return {"html_url": "new"}
+
+        fake = Fake([{"number": 1, "html_url": "x", "body": "someone else's issue"},
+                     {"number": 12, "html_url": "s", "body": f"{st.MARKER}\nold"}])
+        st.refresh(fake, "me/t", log=lambda *_: None)
+        self.assertEqual(fake.writes, [("PATCH", "/repos/me/t/issues/12")])
+        fake = Fake([])
+        st.refresh(fake, "me/t", log=lambda *_: None)
+        self.assertEqual(fake.writes, [("POST", "/repos/me/t/issues")])
+
+
+if __name__ == "__main__":
+    unittest.main()
