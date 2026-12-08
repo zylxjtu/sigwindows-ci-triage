@@ -61,6 +61,15 @@
       task with `head_ref` both work with the owner's OAuth token.
 - [ ] **Watch the first live review round**, including whether `SIGWIN_UPSTREAM_TOKEN` (classic, `public_repo`) may
       request reviews and start agent tasks; the fork PR says so if either falls back.
+- [x] **Pass only targets that ran.** A round passes only if every target test ran and passed in the presubmit
+      JUnit; e2e presubmits can focus or skip differently from the periodic jobs (serial-slow skips a
+      graceful-shutdown test the periodic job runs).
+- [ ] **Windows Server 2025 presubmit.** `capz-windows-master-2025` is unmapped, so 2025-only failures go to a human
+      instead of the 2022 job. Branch `capz-windows-2025-presubmit` in `zylxjtu/test-infra` adds
+      `pull-kubernetes-e2e-capz-windows-2025` (the 2022 presubmit with `preset-capz-windows-2025`, optional, not
+      always-run, not forked per release). Rewrite its placeholder commit message, open the PR in
+      `kubernetes/test-infra` with the AI disclosure, and once it merges map the 2025 tab to it in
+      `.github/sigwin-presubmits.json`.
 - [ ] **Verify fixes in the other forks** through `windows-testing` and `cluster-api-provider-azure` presubmits, with
       their own tab mapping.
 

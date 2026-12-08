@@ -133,6 +133,7 @@ def at(text):
 
 
 NO_ERRORS = {"errors": [], "missing": []}
+ALLOCATION = ("k8s.io/kubernetes/pkg/kubelet", "allocation")  # the issue's test package
 
 
 def status(state, updated="2026-12-07T02:00:00Z"):
@@ -236,6 +237,15 @@ class HelpersTest(unittest.TestCase):
 
 
 class VerifierTest(unittest.TestCase):
+    def setUp(self):
+        # Prow and TestGrid reads. By default the issue's test, TestT in allocation, failed in the periodic build and
+        # ran and passed in the presubmit.
+        for name, value in (("presubmit_results", ([], {ALLOCATION}, NO_ERRORS)),
+                            ("periodic_failures", ([failure("allocation", "a" * 12, tests=["TestT"])], [], []))):
+            patcher = mock.patch.object(pv, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def test_new_pr_gets_one_squashed_commit_and_a_quiet_upstream_draft(self):
         fake = FakeGitHub()
         verifier(fake).handle(PR)
@@ -300,8 +310,7 @@ class VerifierTest(unittest.TestCase):
     def test_target_still_failing_goes_back_to_copilot(self):
         fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")])
         periodic = [failure("allocation", "aaaaaaaaaaaa"), failure("kubelet", "bbbbbbbbbbbb")]
-        with mock.patch.object(pv, "presubmit_failures", return_value=([failure("allocation", "aaaaaaaaaaaa")],
-                                                                       {"errors": [], "missing": []})), \
+        with mock.patch.object(pv, "presubmit_results", return_value=([failure("allocation", "aaaaaaaaaaaa")], {ALLOCATION}, {"errors": [], "missing": []})), \
                 mock.patch.object(pv, "periodic_failures", return_value=(periodic, [], [])):
             verifier(fake).handle(PR)
         body = fake.posted(f"/repos/{FORK}/issues/1/comments")[-1]
@@ -313,8 +322,7 @@ class VerifierTest(unittest.TestCase):
         self.assertEqual((fake.state()["phase"], fake.state()["task"]), ("fixing", "task-1"))
         # Without the agent tasks API, an @copilot comment still reaches Copilot, on the Auto model.
         fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")], tasks_error=403)
-        with mock.patch.object(pv, "presubmit_failures", return_value=([failure("allocation", "aaaaaaaaaaaa")],
-                                                                       {"errors": [], "missing": []})), \
+        with mock.patch.object(pv, "presubmit_results", return_value=([failure("allocation", "aaaaaaaaaaaa")], {ALLOCATION}, {"errors": [], "missing": []})), \
                 mock.patch.object(pv, "periodic_failures", return_value=(periodic, [], [])):
             verifier(fake).handle(PR)
         comments = fake.posted(f"/repos/{FORK}/issues/1/comments")
@@ -325,8 +333,7 @@ class VerifierTest(unittest.TestCase):
     def test_only_pre_existing_failures_count_as_a_pass(self):
         fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")])
         periodic = [failure("allocation", "a" * 12, tests=["TestT"]), failure("kubelet", "b" * 12, tests=["TestOld"])]
-        with mock.patch.object(pv, "presubmit_failures", return_value=([failure("kubelet", "b" * 12, tests=["TestOld"])],
-                                                                       {"errors": [], "missing": []})), \
+        with mock.patch.object(pv, "presubmit_results", return_value=([failure("kubelet", "b" * 12, tests=["TestOld"])], {ALLOCATION}, {"errors": [], "missing": []})), \
                 mock.patch.object(pv, "periodic_failures", return_value=(periodic, [], [])):
             verifier(fake).handle(PR)
         self.assertEqual(fake.state()["phase"], "passed")
@@ -335,11 +342,34 @@ class VerifierTest(unittest.TestCase):
                      "Fixed: `TestT`"):
             self.assertIn(text, body)
 
+    def test_a_pass_needs_proof_that_the_target_ran(self):
+        # A green e2e job that skipped the target, or a periodic build that no longer fails, proves nothing.
+        for passed, periodic, reason in (
+                (set(), None, "didn't run `TestT` (pkg/kubelet/allocation)"),
+                ({ALLOCATION}, [], "no longer shows this issue's failures")):
+            fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("success")])
+            with mock.patch.object(pv, "presubmit_results", return_value=([], passed, NO_ERRORS)):
+                if periodic is not None:
+                    with mock.patch.object(pv, "periodic_failures", return_value=(periodic, [], [])):
+                        verifier(fake).handle(PR)
+                else:
+                    verifier(fake).handle(PR)
+            self.assertEqual(fake.state()["phase"], "needs-human")
+            self.assertIn(reason, fake.posted(f"/repos/{FORK}/issues/1/comments")[-1])
+        # A unit target counts as run when its package failed only because of another, pre-existing test.
+        fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")])
+        package = failure("allocation", "c" * 12, tests=["TestOld"])
+        package["text"] = "=== RUN   TestT\n--- PASS: TestT (0.00s)\n" + package["text"]
+        periodic = [failure("allocation", "a" * 12, tests=["TestT"]), failure("allocation", "b" * 12, tests=["TestOld"])]
+        with mock.patch.object(pv, "presubmit_results", return_value=([package], set(), NO_ERRORS)), \
+                mock.patch.object(pv, "periodic_failures", return_value=(periodic, [], [])):
+            verifier(fake).handle(PR)
+        self.assertEqual(fake.state()["phase"], "passed")
+
     def test_failure_on_the_last_round_needs_a_human(self):
         state = {**TESTING, "round": pv.MAX_ROUNDS}
         fake, bot = FakeGitHub(comments=[marker_comment(state)], statuses=[status("failure")]), FakeNotifier()
-        with mock.patch.object(pv, "presubmit_failures", return_value=([failure("cache", "eeeeeeeeeeee")],
-                                                                       {"errors": [], "missing": []})), \
+        with mock.patch.object(pv, "presubmit_results", return_value=([failure("cache", "eeeeeeeeeeee")], {ALLOCATION}, {"errors": [], "missing": []})), \
                 mock.patch.object(pv, "periodic_failures", return_value=([], [], [])):
             verifier(fake, bot).handle(PR)
         self.assertTrue(bot.bodies[0].startswith("@me ⛔"))
@@ -349,7 +379,7 @@ class VerifierTest(unittest.TestCase):
 
     def test_job_without_test_results_is_rerun_once(self):
         fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")])
-        no_tests = mock.patch.object(pv, "presubmit_failures", return_value=([], {"errors": [], "missing": []}))
+        no_tests = mock.patch.object(pv, "presubmit_results", return_value=([], {ALLOCATION}, {"errors": [], "missing": []}))
         with no_tests:
             verifier(fake).handle(PR)
         self.assertEqual(fake.posted(f"/repos/{UPSTREAM}/issues/99/comments"), [f"/test {JOB}"])
@@ -385,7 +415,7 @@ class VerifierTest(unittest.TestCase):
     def test_unreadable_results_are_retried_before_anyone_is_told(self):
         read_error = {"errors": ["JUnit junit_02.xml: HTTP 503"], "missing": []}
         fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")])
-        with mock.patch.object(pv, "presubmit_failures", return_value=([failure("kubelet", "b" * 12)], read_error)):
+        with mock.patch.object(pv, "presubmit_results", return_value=([failure("kubelet", "b" * 12)], {ALLOCATION}, read_error)):
             with at("2026-12-07T03:00:00Z"):
                 self.assertIn("retrying", verifier(fake).handle(PR))
             self.assertEqual(fake.writes, [])
@@ -393,7 +423,7 @@ class VerifierTest(unittest.TestCase):
                 verifier(fake).handle(PR)
         self.assertEqual(fake.state()["phase"], "needs-human")
         fake = FakeGitHub(comments=[marker_comment(TESTING)], statuses=[status("failure")])
-        with mock.patch.object(pv, "presubmit_failures", return_value=([failure("kubelet", "b" * 12)], NO_ERRORS)), \
+        with mock.patch.object(pv, "presubmit_results", return_value=([failure("kubelet", "b" * 12)], {ALLOCATION}, NO_ERRORS)), \
                 mock.patch.object(pv, "periodic_failures", return_value=([], ["TestGrid summary: timed out"], [])), \
                 at("2026-12-07T03:00:00Z"):
             self.assertIn("retrying", verifier(fake).handle(PR))

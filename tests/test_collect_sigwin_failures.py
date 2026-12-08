@@ -273,6 +273,17 @@ class RecurrenceTest(unittest.TestCase):
         self.assertIsNone(collector.find_recurrence(self.ROWS, "other", "state"))
 
 
+class JUnitTest(unittest.TestCase):
+    def test_passed_cases_exclude_failed_and_skipped_ones(self):
+        data = (b'<testsuite><testcase classname="e2e" name="ran"/>'
+                b'<testcase classname="e2e" name="skipped"><skipped/></testcase>'
+                b'<testcase classname="e2e" name="failed"><failure>boom</failure></testcase></testsuite>')
+        passed = set()
+        cases, failed, skipped, failures = collector.parse_junit(data, passed=passed)
+        self.assertEqual((cases, failed, skipped, [f["name"] for f in failures]), (3, 1, 1, ["failed"]))
+        self.assertEqual(passed, {("e2e", "ran")})
+
+
 class SignatureTest(unittest.TestCase):
     LOCATION = "k8s.io/kubernetes/test/e2e/windows/eviction.go"
 

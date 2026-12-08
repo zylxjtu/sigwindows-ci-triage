@@ -262,16 +262,24 @@ For each open Copilot PR in `zylxjtu/kubernetes` that targets `sigwin-ci-base`:
    |---|---|
    | `windows-unit-master` | `pull-kubernetes-unit-windows-master` |
    | `windows-e2e-node-master` | `pull-kubernetes-e2enode-windows` |
-   | `capz-windows-master`, `capz-windows-master-2025` | `pull-kubernetes-e2e-capz-windows` (Windows Server 2022; no 2025 presubmit exists) |
+   | `capz-windows-master` | `pull-kubernetes-e2e-capz-windows` (Windows Server 2022) |
    | `capz-windows-master-serial-slow` | `pull-kubernetes-e2e-capz-windows-serial-slow` |
 
-   Tabs without a presubmit, such as Hyper-V, are left to a human.
+   Tabs without a presubmit are left to a human. That includes Hyper-V and `capz-windows-master-2025`: no
+   `kubernetes/kubernetes` presubmit runs Windows Server 2025, and the 2022 job can pass a 2025-only failure without
+   testing it. An issue that fails on both 2022 and 2025 is verified on 2022, and the fork PR says that 2025 isn't
+   covered. Once a `pull-kubernetes-e2e-capz-windows-2025` presubmit exists upstream, map the 2025 tab to it.
 5. **Judge.** When the jobs finish, it reads their JUnit results from GCS and compares them, **test by test**, with
    the latest periodic build of the issue's tabs. Unit jobs record one JUnit case per package, so each case is split
    into its failing tests by their `--- FAIL:` lines. A failing test is a *target* when it is the issue's failure
    (one of its signatures, or the same test), *pre-existing* when the same test also fails in the periodic build,
    and *new* otherwise, including another test in a package that already fails, or a package that fails without
-   naming a test, such as a panic or build failure. The round passes when no target or new failure remains.
+   naming a test, such as a panic or build failure. The round passes when no target or new failure remains and
+   every target **ran and passed**: absence from the failures isn't enough, because a presubmit can focus or skip
+   tests differently from the periodic job (the serial-slow presubmit skips a graceful-shutdown test that the
+   periodic job runs). A target ran if its JUnit case passed, or, for a unit test in a package that failed because
+   of another test, if the package output shows `--- PASS` or `--- SKIP` for it. Otherwise the PR goes to a human
+   with the tests that didn't run. So does a PR whose issue no longer fails in the latest periodic build.
    Pre-existing failures belong to their own issues and fixes, so a job can pass verification while Prow still
    shows ❌; the pass comment then says so and names those tests. Because each PR is judged only on its own
    failures, fixes for different failures in the same job are verified in parallel without waiting on each other.

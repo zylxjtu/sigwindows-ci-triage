@@ -352,7 +352,9 @@ The actionable list is in [TODO.md](../TODO.md).
   failure text is kept, and gaps are reported in `missing` and `truncated_failures`.
 - **Fix capacity.** The Copilot coding agent has a 59-minute session limit. A Kubernetes unit-test fix took one
   8-minute session.
-- **Verification coverage.** Only `kubernetes/kubernetes` fixes are verified upstream. No presubmit runs Windows
-  Server 2025 or Hyper-V, so those tabs map to the 2022 capz job or to a human. Each round takes a full presubmit
+- **Verification coverage.** Only `kubernetes/kubernetes` fixes are verified upstream. No `kubernetes/kubernetes`
+  presubmit runs Windows Server 2025 or Hyper-V, so those tabs go to a human; a 2025-only failure isn't sent to the
+  2022 job, which could pass it without running it. A round passes only if every target test ran and passed in the
+  presubmit, since presubmits can focus or skip differently from the periodic jobs. Each round takes a full presubmit
   run (about 35 minutes for unit tests, longer for e2e).
 - **Outcome tracking.** Not implemented yet: recurrence after a fix merges.

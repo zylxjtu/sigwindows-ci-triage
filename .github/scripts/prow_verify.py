@@ -285,6 +285,40 @@ def classify(pr_failures, periodic_failures, issue_sigs):
     return split, fixed
 
 
+def ran_and_passed(key, passed, pr_failures):
+    """Whether a target test ran in the presubmits without failing. Absence from the failures isn't enough: a job
+    with a different focus or skip than the periodic one never runs the test at all.
+
+    Its case passed, or, for a unit test in a package that failed because of another test, the package output shows
+    it passing or skipping (a fix may skip a test on Windows)."""
+    classname, name, test = key
+    if (classname, name) in passed or (test and (classname, test) in passed):
+        return True
+    if not test:
+        return False
+    line = re.compile(rf"^\s*--- (?:PASS|SKIP): {re.escape(test)}\b", re.M)
+    return any(f.get("classname", "") == classname and f.get("name", "") == name and line.search(f.get("text", ""))
+               for f in pr_failures)
+
+
+def coverage_gap(periodic, issue_sigs, passed, pr_failures):
+    """Why the presubmits can't show the fix works, or None when every target of the issue ran and passed."""
+    targets = {}
+    for f in periodic:
+        if f.get("signature") in issue_sigs:
+            for k, t in failing_tests(f):
+                targets.setdefault(k, t)
+    if not targets:
+        return ("The latest periodic build no longer shows this issue's failures, so the presubmits can't show that "
+                "the fix works. Check whether the issue still applies.")
+    missing = [t for k, t in targets.items() if not ran_and_passed(k, passed, pr_failures)]
+    if not missing:
+        return None
+    shown = ", ".join(display(t) for t in missing[:10]) + (" and more" if len(missing) > 10 else "")
+    return (f"The presubmits didn't run {shown}, so they can't show that the fix works. The job may focus or skip "
+            "tests differently from the periodic one, or the change skips the test.")
+
+
 def display(f):
     """`TestX` (pkg/kubelet) for a unit test, `name` (classname) for anything else."""
     if f.get("test"):
@@ -294,18 +328,20 @@ def display(f):
     return f"`{f['name']}`" + (f" ({f['classname']})" if f.get("classname") else "")
 
 
-def presubmit_failures(target_url):
-    """Failed test cases of one Prow run, with the collector's location, signature, and excerpt."""
-    info = {"errors": [], "missing": []}
+def presubmit_results(target_url):
+    """Failed test cases of one Prow run, with the collector's location, signature, and excerpt, and the
+    (classname, name) of every case that ran and passed."""
+    info, passed = {"errors": [], "missing": []}, set()
     loc = gcs_from_target(target_url)
     if not loc:
         info["missing"].append(f"not a Prow job URL: {target_url}")
-        return [], info
-    return junit_failures(*loc, info)
+        return [], passed, info
+    failures, info = junit_failures(*loc, info, passed)
+    return failures, passed, info
 
 
-def junit_failures(bucket, base, info):
-    _, failures = collector.collect_junit(info, bucket, base, max_text=MAX_VERIFY_TEXT)
+def junit_failures(bucket, base, info, passed=None):
+    _, failures = collector.collect_junit(info, bucket, base, max_text=MAX_VERIFY_TEXT, passed=passed)
     out = []
     for f in failures:
         location = collector.failure_location(f["text"])
@@ -848,29 +884,36 @@ class Verifier:
             return self.retest_or_give_up(pr, state, pending, f"Prow reported no result within {STUCK_HOURS} hours")
         failed = {j: s for j, s in results.items() if s["state"] != "success"}
         links = ", ".join(f"[{j}]({s['target_url']})" for j, s in results.items())
-        if not failed:
-            return self.passed(pr, state, f"all requested presubmits passed: {links}.")
-        pr_failures, no_tests, read_errors = [], [], []
-        for job, s in failed.items():
-            failures, info = presubmit_failures(s["target_url"])
+        # Green jobs are read too: a pass needs proof that the issue's tests ran.
+        pr_failures, passed, no_tests, read_errors = [], set(), [], []
+        for job, s in results.items():
+            failures, ran, info = presubmit_results(s["target_url"])
             read_errors += [f"{job}: {e}" for e in info["errors"] + info["missing"]]
-            if not failures:
+            if job in failed and not failures:
                 no_tests.append(job)
             pr_failures += [{**f, "job": job, "prow": s["target_url"]} for f in failures]
+            passed |= ran
         # Judging partial results could pass a change whose target failure sits in an unread JUnit file.
         if read_errors:
             return self.wait_or_give_up(pr, state, results, read_errors, "couldn't read all presubmit results")
         if no_tests:
             return self.retest_or_give_up(pr, state, no_tests, "the job failed without failing tests (infrastructure?)")
-        tabs = sorted({t for j in failed for t in state["jobs"][j]})
+        tabs = sorted({t for j in results for t in state["jobs"][j]})
         periodic, periodic_errors, notes = periodic_failures(tabs, self.dashboard)
         if periodic_errors:
             return self.wait_or_give_up(pr, state, results, periodic_errors,
                                         "couldn't read the latest periodic build to compare with")
         issue = self.gh.get(f"/repos/{self.issue_repo}/issues/{state['issue']}")
-        split, fixed = classify(pr_failures, periodic, issue_signatures(issue.get("body")))
+        sigs = issue_signatures(issue.get("body"))
+        split, fixed = classify(pr_failures, periodic, sigs)
         # Failures that the latest periodic build has too belong to other issues, so they don't fail this round.
         if not split["target"] and not split["new"]:
+            gap = coverage_gap(periodic, sigs, passed, pr_failures)
+            if gap:
+                return self.give_up(pr, state, state["issue"], f"{gap} Runs: {links}.")
+            if not failed:
+                shown = ", ".join(display(f) for f in fixed)
+                return self.passed(pr, state, f"all requested presubmits passed. Fixed: {shown}. Runs: {links}.")
             return self.passed(pr, state, still_red_detail(failed, split["pre-existing"], fixed, links))
         if state["round"] >= MAX_ROUNDS:
             return self.give_up(pr, state, state["issue"], f"Round {state['round']} still fails: {links}.")
