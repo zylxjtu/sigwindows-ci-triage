@@ -8,7 +8,8 @@ checks pass or a human takes over. You review and submit the result.
 The triage and fix workflows run with
 [GitHub Agentic Workflows (gh-aw)](https://github.com/github/gh-aw). Their investigation prompt
 is adapted from the [CI Doctor](https://github.com/githubnext/agentics/blob/main/workflows/ci-doctor.md)
-sample. See [docs/design.md](docs/design.md) for the design and the reasoning behind it, and [TODO.md](TODO.md) for
+sample. See [docs/design.md](docs/design.md) for the design and the reasoning behind it,
+[docs/why_gh_aw.md](docs/why_gh_aw.md) for why it runs on gh-aw, and [TODO.md](TODO.md) for
 remaining and planned work.
 
 > **Status**
