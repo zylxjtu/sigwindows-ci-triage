@@ -113,7 +113,10 @@ into `sigwin-ci-base` in each fork with their linked issue (closing references) 
 upstream drafts' state, and recent workflow runs. `sigwin-status.yml` runs it on `workflow_run` of the triage and
 fix workflows, which isn't delayed like schedules, and every 6 hours as a fallback. `prow_verify.py` runs it with
 the owner's token after a pass that posted a status comment, since fork events can't start workflows here. The issue
-carries no `sigwin-ci` label, so triage never matches failures to it.
+carries no `sigwin-ci` label, so triage never matches failures to it. GitHub can also turn Actions off on a fork
+without the permissions API showing it; a workflow dispatch then fails with HTTP 422. `start_verify_watcher.py`
+records that in `fork_actions.json`, so the agent doesn't assign Copilot to that fork, and the status page finds the
+watcher's warning annotation on the latest triage or fix run and reports the fork until a run starts there again.
 
 **Issue matching.**
 

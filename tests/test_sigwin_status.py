@@ -51,6 +51,31 @@ class StatusTest(unittest.TestCase):
         self.assertIn("| [#4](i4) issue 4 | `needs-human` | – | – | – | – |", body)
         self.assertTrue(body.startswith(st.MARKER))
 
+    def test_a_fork_with_actions_turned_off_needs_the_owner_until_a_run_starts_there(self):
+        warning = ("Couldn't start the verification watcher in me/kubernetes: HTTP 422: "
+                   "Actions has been disabled for this repository.")
+
+        class Fake:
+            def __init__(self, fork_run):
+                self.fork_run = fork_run
+
+            def get(self, path):
+                if path.endswith("/jobs?per_page=50"):
+                    return {"jobs": [{"check_run_url": "https://api.github.com/repos/me/t/check-runs/5"}]}
+                if path.endswith("/check-runs/5/annotations"):
+                    return [{"message": "unrelated"}, {"message": warning}]
+                if path == "/repos/me/kubernetes/actions/runs?per_page=1":
+                    return {"workflow_runs": [{"created_at": self.fork_run}]}
+                raise AssertionError(path)
+
+        runs = {"Triage": [{**run("success"), "created_at": "2026-12-09T01:17:03Z"}], "Fix": []}
+        disabled = st.disabled_forks(Fake("2026-12-08T13:23:17Z"), "me/t", runs)
+        self.assertEqual(disabled, {"me/kubernetes": "2026-12-09T01:17:03Z"})
+        todo = st.needs_you({"prs": [], "open": [], "runs": runs, "disabled": disabled})
+        self.assertIn("Actions are turned off on [me/kubernetes](https://github.com/me/kubernetes/actions)", todo[0])
+        # A run in the fork after the warning means they're back on.
+        self.assertEqual(st.disabled_forks(Fake("2026-12-09T19:36:51Z"), "me/t", runs), {})
+
     def test_skipped_fix_runs_are_dropped(self):
         class Fake:
             def get(self, path):

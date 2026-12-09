@@ -16,6 +16,7 @@ permissions:
   contents: read
   issues: write
   actions: read
+  checks: read  # the warning that a fork's Actions are turned off is a check-run annotation
   pull-requests: read
 
 concurrency:

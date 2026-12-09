@@ -7,6 +7,7 @@ the watcher waits for Copilot's PR to appear and then follows it through Prow.
 """
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -23,6 +24,12 @@ def start_watcher(fork, token, wait_minutes, call=api):
          {"ref": REF, "inputs": {"wait_for_copilot": str(wait_minutes)}})
 
 
+def actions_disabled(error):
+    """GitHub can turn Actions off on a fork to save compute. The Actions permissions API still says enabled, and only
+    the repository owner can turn it back on, from the Actions page; a dispatch is the one call that reveals it."""
+    return isinstance(error, ApiError) and error.status == 422 and "disabled" in str(error).lower()
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("fork", help="fork that runs the verification workflow, as owner/repo")
@@ -30,20 +37,30 @@ def main():
                    help="how long the watcher waits for a new Copilot PR to appear")
     p.add_argument("--skip-if-staged", metavar="WORKFLOW_MD",
                    help="do nothing when this workflow's safe outputs are staged")
+    p.add_argument("--out", default="/tmp/gh-aw/agent/sigwin/fork_actions.json",
+                   help="where to record the result for the agent")
     args = p.parse_args()
 
     token = os.environ.get("GH_TOKEN", "")
+    status, detail = "started", ""
     if args.skip_if_staged and is_staged(args.skip_if_staged):
-        print("Staged mode: verification watcher not started.")
+        status, detail = "staged", "Staged mode: verification watcher not started."
+        print(detail)
     elif not token:
-        print("GH_AW_AGENT_TOKEN is not set: verification watcher not started.")
+        status, detail = "no-token", "GH_AW_AGENT_TOKEN is not set: verification watcher not started."
+        print(detail)
     else:
         try:
             start_watcher(args.fork, token, args.wait_for_copilot)
             print(f"Started {WORKFLOW} in {args.fork}; it waits up to {args.wait_for_copilot} minutes for Copilot's PR.")
         except (ApiError, OSError) as e:
-            # Assigning Copilot matters more; verification can still be started by hand.
+            # Copilot's sessions run on Actions in the fork too, so a disabled fork also blocks the fix itself.
+            # Any other error leaves assignment alone: verification can still be started by hand.
+            status, detail = ("disabled" if actions_disabled(e) else "error"), str(e)
             print(f"::warning::Couldn't start the verification watcher in {args.fork}: {e}")
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps({"forks": {args.fork: {"status": status, "detail": detail}}}, indent=2))
     return 0
 
 

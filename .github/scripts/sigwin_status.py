@@ -10,6 +10,7 @@ each triage or fix workflow run (sigwin-status.yml) and after each verification 
 import argparse
 import datetime
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -29,6 +30,8 @@ PHASES = {
     "needs-human": "⛔ needs you", "upstream-closed": "⏹ draft closed", "no-issue": "➖ no linked issue",
     "no-presubmit": "➖ no presubmit",
 }
+# start_verify_watcher.py's warning when GitHub has turned Actions off on a fork. No API shows that switch.
+DISABLED_RE = re.compile(r"Couldn't start the verification watcher in (\S+): HTTP 422: .*disabled", re.I)
 CONCLUSIONS = {"success": "✅", "failure": "❌", "cancelled": "⏹", "skipped": "➖", "timed_out": "⌛",
                "action_required": "⏸"}
 
@@ -75,6 +78,27 @@ def fork_prs(gh, fork, issue_repo, upstream):
     return out
 
 
+def disabled_forks(gh, issue_repo, runs):
+    """Forks whose Actions GitHub turned off: the latest triage or fix run couldn't start the watcher there, and no
+    run has started in the fork since. Returns {fork: when it was seen}."""
+    found = {}
+    for label in ("Triage", "Fix"):
+        latest = (runs.get(label) or [None])[0]
+        if not latest:
+            continue
+        for job in gh.get(f"/repos/{issue_repo}/actions/runs/{latest['id']}/jobs?per_page=50").get("jobs", []):
+            for a in gh.get(f"{job['check_run_url']}/annotations") or []:
+                m = DISABLED_RE.search(a.get("message") or "")
+                if m and latest["created_at"] > found.get(m.group(1), ""):
+                    found[m.group(1)] = latest["created_at"]
+    out = {}
+    for fork, seen in found.items():
+        newest = gh.get(f"/repos/{fork}/actions/runs?per_page=1").get("workflow_runs") or [{}]
+        if (newest[0].get("created_at") or "") <= seen:
+            out[fork] = seen
+    return out
+
+
 def collect(gh, issue_repo, upstream, forks, now):
     errors = []
     open_issues = [i for i in gh.get_all(f"/repos/{issue_repo}/issues?state=open&labels=sigwin-ci")
@@ -97,7 +121,12 @@ def collect(gh, issue_repo, upstream, forks, now):
         except pv.GitHubError as e:
             runs[label] = []
             errors.append(f"{label} runs: {e}")
-    return {"open": open_issues, "closed": closed, "prs": prs, "runs": runs, "errors": errors}
+    try:
+        disabled = disabled_forks(gh, issue_repo, runs)
+    except pv.GitHubError as e:
+        disabled = {}
+        errors.append(f"fork Actions check: {e}")
+    return {"open": open_issues, "closed": closed, "prs": prs, "runs": runs, "errors": errors, "disabled": disabled}
 
 
 def triage_label(issue):
@@ -123,7 +152,10 @@ def pr_cells(pr):
 
 
 def needs_you(data):
-    out = []
+    out = [f"Actions are turned off on [{fork}](https://github.com/{fork}/actions) (seen {when(seen)} UTC): GitHub "
+           "disabled them on the fork, though the API still says enabled. Copilot fixes, code review, and verification "
+           "can't run there until you re-enable them on that page."
+           for fork, seen in sorted(data.get("disabled", {}).items())]
     for pr in data["prs"]:
         d, ref = pr["draft"], f"[{pr['fork'].split('/')[1]}#{pr['number']}]({pr['url']})"
         if pr["phase"] == "passed" and d and d["open"]:

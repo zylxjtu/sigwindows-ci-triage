@@ -128,6 +128,7 @@ runbook URLs only when you need more than the collected excerpts.
 | `local_issues.json` | Open `sigwin-ci` issues in this repository, with the signatures and test keys each one covers and whether Copilot is already assigned (`copilot_assigned`). |
 | `closed_issues.json` | `sigwin-ci` issues closed in the last 180 days, with the same fields plus `state_reason` (`completed`, `not_planned`, or `duplicate`), `closed_at`, and `days_closed`. |
 | `fork_bases.json` | Sync status of the `sigwin-ci-base` branch in each fork: `created`, `updated`, `up-to-date`, `staged`, or `error`. |
+| `fork_actions.json` | Whether the verification watcher started in `zylxjtu/kubernetes`: `started`, `disabled` (GitHub turned Actions off on the fork, so Copilot can't run there either), `error`, `staged`, or `no-token`. |
 | `upstream_issues.json` | Open `kubernetes/kubernetes` issues labeled `sig/windows` with `kind/failing-test` or `kind/flake`. |
 
 ## Tools
@@ -254,6 +255,10 @@ runbook URLs only when you need more than the collected excerpts.
      `kubernetes-sigs/windows-testing` → `zylxjtu/windows-testing`, `kubernetes/test-infra` → `zylxjtu/test-infra`,
      `kubernetes-sigs/cluster-api-provider-azure` → `zylxjtu/cluster-api-provider-azure`.
    - Skip forks whose status in `fork_bases.json` is `error`, and say so in the issue body or comment.
+   - Skip a fork whose status in `fork_actions.json` is `disabled`: GitHub turned Actions off there, and Copilot's
+     sessions run on Actions. Keep the `fix-candidate` label, and say in the issue body or comment that the fix
+     waits for Actions to be re-enabled at `https://github.com/{FORK}/actions`, then for `ready-for-fix` to be
+     added.
    - The fix instructions are configured in the workflow; do not repeat them.
 7. Record progress: use the `create` tool to write `/tmp/gh-aw/repo-memory/default/reported_tabs.json` as
    `{"token": "{STATE_TOKEN}", "tabs": [...]}`. The token is `state_token` from `manifest.json`. List a tab

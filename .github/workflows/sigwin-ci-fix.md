@@ -68,5 +68,8 @@ Read issue #${{ github.event.issue.number }}.
    `zylxjtu/cluster-api-provider-azure`. If the owning repo is not one of these, add a comment explaining why and stop.
 3. If `/tmp/gh-aw/agent/sigwin/fork_bases.json` reports `error` for that fork, add a comment with the detail and
    stop: its base branch is not synced with upstream.
-4. Otherwise assign the issue to Copilot with that fork as the pull-request repository. The fix instructions are
+4. If `/tmp/gh-aw/agent/sigwin/fork_actions.json` reports `disabled` for that fork, add a comment and stop: GitHub
+   turned Actions off on the fork, and Copilot's sessions run on Actions. Say to re-enable them at
+   `https://github.com/{FORK}/actions`, then remove and add `ready-for-fix` again.
+5. Otherwise assign the issue to Copilot with that fork as the pull-request repository. The fix instructions are
    configured in the workflow.

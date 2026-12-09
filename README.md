@@ -463,6 +463,14 @@ it's a page to check, not an alert; the mentions from `github-actions[bot]` on f
 now: `gh workflow run sigwin-status.yml -R zylxjtu/sigwindows-ci-triage`, or print it without writing:
 `GH_TOKEN=... python3 .github/scripts/sigwin_status.py --dry-run`.
 
+**If GitHub turns Actions off on the fork.** GitHub can disable Actions on a fork to save compute; the fork's
+Actions page then says "Workflows are not currently being run on this fork due to the scale of GitHub Actions usage".
+It happened to `zylxjtu/kubernetes` between Dec 8 and 9. The Actions permissions API still reports it as enabled,
+and only the **enable** button on that page turns it back on. While it's off, Copilot sessions, Copilot code review,
+and verification can't run in the fork. The triage and fix workflows notice when the watcher can't start
+(HTTP 422): they don't assign Copilot to that fork and say so on the issue, and the status issue lists the fork under
+*Needs you* until a run starts there again. After re-enabling, add `ready-for-fix` to the issues that waited.
+
 Triage, from this repository:
 
 ```bash

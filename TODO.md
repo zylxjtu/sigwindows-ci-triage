@@ -26,6 +26,10 @@
 - [x] **One status page.** The pinned `sigwin-status` issue, rewritten after each triage or fix run and each
       verification pass that changed something.
 
+- [x] **Notice when GitHub turns Actions off on a fork** (it did on `zylxjtu/kubernetes`, Dec 8–9). No Copilot
+      assignment to that fork, a note on the issue, and an entry under *Needs you* on the status issue. Only the fork's
+      Actions page can re-enable it.
+
 ## Fix path
 
 - [x] **Add the `GH_AW_AGENT_TOKEN` secret** (fine-grained token for this repo and the four forks; see the README).
