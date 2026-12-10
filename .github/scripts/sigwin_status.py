@@ -8,9 +8,12 @@ each triage or fix workflow run (sigwin-status.yml) and after each verification 
 """
 
 import argparse
+import base64
 import datetime
+import json
 import os
 import re
+import urllib.parse
 import sys
 from pathlib import Path
 
@@ -18,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import prow_verify as pv  # noqa: E402
 
 STATUS_LABEL = "sigwin-status"
+MEMORY_BRANCH = "memory/sigwin-ci-triage"
 TITLE = "SIG Windows CI status"
 MARKER = "<!-- sigwin-status -->"
 FORKS = ["zylxjtu/kubernetes", "zylxjtu/windows-testing", "zylxjtu/test-infra", "zylxjtu/cluster-api-provider-azure"]
@@ -99,8 +103,25 @@ def disabled_forks(gh, issue_repo, runs):
     return out
 
 
+def ci_summary(gh, issue_repo):
+    """The CI health table the latest triage run saved in repo memory, or None before the first run."""
+    path = f"/repos/{issue_repo}/contents/{pv.collector.SUMMARY_FILE}?ref={urllib.parse.quote(MEMORY_BRANCH, safe='')}"
+    try:
+        content = gh.get(path)["content"]
+    except pv.GitHubError as e:
+        if e.status == 404:
+            return None
+        raise
+    return json.loads(base64.b64decode(content))
+
+
 def collect(gh, issue_repo, upstream, forks, now):
     errors = []
+    try:
+        summary = ci_summary(gh, issue_repo)
+    except (pv.GitHubError, ValueError, KeyError) as e:
+        summary = None
+        errors.append(f"CI summary: {e}")
     open_issues = [i for i in gh.get_all(f"/repos/{issue_repo}/issues?state=open&labels=sigwin-ci")
                    if "pull_request" not in i]
     since = (now - datetime.timedelta(days=RECENT_DAYS)).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -126,7 +147,8 @@ def collect(gh, issue_repo, upstream, forks, now):
     except pv.GitHubError as e:
         disabled = {}
         errors.append(f"fork Actions check: {e}")
-    return {"open": open_issues, "closed": closed, "prs": prs, "runs": runs, "errors": errors, "disabled": disabled}
+    return {"open": open_issues, "closed": closed, "prs": prs, "runs": runs, "errors": errors, "disabled": disabled,
+            "summary": summary}
 
 
 def triage_label(issue):
@@ -176,6 +198,18 @@ def needs_you(data):
     return out
 
 
+def ci_health(summary):
+    """The triage collector's per-tab table, as of the run that saved it."""
+    if not summary:
+        return ["## CI health", "", "No triage run has saved a CI summary yet.", ""]
+    lines = pv.collector.render_summary(summary["tabs"], summary["clusters"])
+    end = lines.index("", 2)
+    run = f"[triage run]({summary['run_url']})" if summary.get("run_url") else "the latest triage run"
+    return ["## CI health", "", f"As of {run} at {when(summary['generated_at'])} UTC. "
+            "*New* and *triaged earlier* are relative to that run.", "", f"**{lines[0].removeprefix('### ')}**", "",
+            *lines[2:end], "", "<details><summary>Columns</summary>", "", *lines[end + 1:], "", "</details>", ""]
+
+
 def render(data, now):
     by_issue = {}
     for pr in data["prs"]:
@@ -185,6 +219,7 @@ def render(data, now):
                      "verification run; edits don't notify anyone.", ""]
     todo = needs_you(data)
     lines += ["## Needs you", "", *([f"- {t}" for t in todo] or ["Nothing."]), ""]
+    lines += ci_health(data.get("summary"))
     lines += [f"## Open issues ({len(data['open'])})", "",
               "| Issue | Label | Copilot | Fork PR | Verification | Upstream draft | Updated |", "|---|---|---|---|---|---|---|"]
     for i in sorted(data["open"], key=lambda i: i["number"]):

@@ -455,6 +455,9 @@ Start at the pinned **SIG Windows CI status** issue in this repository, labeled 
 
 - **Needs you:** upstream drafts waiting for handoff, verification that stopped, fork PRs whose draft is closed,
   `needs-human` issues, and a failed latest triage run.
+- **CI health:** the collector's per-tab table from the latest triage run (result, latest build, recent results,
+  test counts, outcome), the same table as in that run's summary. It's saved in triage memory as `ci_summary.json`,
+  so it changes only when triage runs.
 - **Open issues:** one row per `sigwin-ci` issue with its triage label, whether Copilot is assigned, its latest fork
   PR, the verification phase and round, and the upstream draft.
 - **Closed in the last 7 days**, with how each was closed.

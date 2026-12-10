@@ -82,6 +82,24 @@ class StatusTest(unittest.TestCase):
                 return {"workflow_runs": [run("skipped", "issues"), run("success", "issues"), run("skipped", "issues")]}
         self.assertEqual([r["conclusion"] for r in st.workflow_runs(Fake(), "me/t", "fix.yml", 3)], ["success"])
 
+    def test_ci_health_shows_the_saved_triage_table(self):
+        tab = {"tab": "windows-unit-master", "priority": 1, "result": "failed", "latest_build": "213",
+               "prow_url": "https://prow/213", "recent": "FFF", "passed": 976, "failed": 5, "skipped": 0, "total": 981,
+               "outcome": "test_failures", "new": True, "errors": 0, "missing": 2}
+        summary = {"generated_at": "2026-12-10T05:40:00Z", "run_url": "https://run/1", "clusters": 17, "tabs": [tab]}
+        lines = st.ci_health(summary)
+        body = "\n".join(lines)
+        for text in ("As of [triage run](https://run/1) at 12-10 05:40 UTC",
+                     "**SIG Windows CI: ✅ 0 passing, ❌ 1 failing (1 new to triage, 17 signature clusters)**",
+                     "| ❌ failed | 1 | windows-unit-master | [213](https://prow/213) | `FFF` | 976 | 5 | 981 | test_failures | 0 | 2 |",
+                     "<details><summary>Columns</summary>"):
+            self.assertIn(text, body)
+        self.assertIn("No triage run has saved a CI summary yet.", st.ci_health(None))
+        # The collector saves exactly what the table needs, with errors and missing evidence as counts.
+        saved = st.pv.collector.ci_summary([{**tab, "errors": ["a"], "missing": ["b", "c"], "file": "x"}], 17)
+        self.assertEqual((saved["clusters"], saved["tabs"][0]["errors"], saved["tabs"][0]["missing"]), (17, 1, 2))
+        self.assertNotIn("file", saved["tabs"][0])
+
     def test_refresh_rewrites_the_marked_issue_or_creates_one(self):
         class Fake:
             def __init__(self, existing):
@@ -92,6 +110,8 @@ class StatusTest(unittest.TestCase):
                     return self.existing
                 if "/actions/workflows/" in path:
                     return {"workflow_runs": []}
+                if "/contents/" in path:
+                    raise st.pv.GitHubError("not found", 404)
                 return []
 
             def get_all(self, path):

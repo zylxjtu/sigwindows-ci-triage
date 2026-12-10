@@ -110,7 +110,9 @@ Each build gets an outcome: `test_failures`, `setup_failure`, `job_timeout`, `no
 **Status page.** [`sigwin_status.py`](../.github/scripts/sigwin_status.py) rebuilds one issue, labeled
 `sigwin-status` and found by a hidden marker, from the API: open and recently closed `sigwin-ci` issues, Copilot PRs
 into `sigwin-ci-base` in each fork with their linked issue (closing references) and verification marker, the
-upstream drafts' state, and recent workflow runs. `sigwin-status.yml` runs it on `workflow_run` of the triage and
+upstream drafts' state, recent workflow runs, and the CI health table of the latest triage run. The collector
+saves that table as `ci_summary.json` in repo memory, the only storage that outlives the run (hence
+`max-patch-size: 65536`), and the status script renders it with the collector's own `render_summary`. `sigwin-status.yml` runs it on `workflow_run` of the triage and
 fix workflows, which isn't delayed like schedules, and every 6 hours as a fallback. `prow_verify.py` runs it with
 the owner's token after a pass that posted a status comment, since fork events can't start workflows here. The issue
 carries no `sigwin-ci` label, so triage never matches failures to it. GitHub can also turn Actions off on a fork

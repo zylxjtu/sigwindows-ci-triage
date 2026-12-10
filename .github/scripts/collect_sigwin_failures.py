@@ -144,6 +144,10 @@ def is_newer(build, last_triaged):
 STATE_FILE = "last_triaged.json"
 PENDING_FILE = "pending_state.json"
 REPORTED_FILE = "reported_tabs.json"
+# The run's CI health table, for the status issue; kept in repo memory because nothing else outlives the run.
+SUMMARY_FILE = "ci_summary.json"
+SUMMARY_FIELDS = ("tab", "priority", "result", "latest_build", "prow_url", "recent", "passed", "failed", "skipped",
+                  "total", "outcome", "new")
 
 
 def read_json(path):
@@ -975,6 +979,21 @@ RESULT_ORDER = {"passed": 0, "failed": 1}
 RESULT_ICON = {"passed": "✅ passed", "failed": "❌ failed"}
 
 
+def ci_summary(tabs, nclusters, now=None):
+    """What the status issue needs to show this run's table: the columns of render_summary, with errors and missing
+    evidence as counts to keep the file small."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    run_id = os.environ.get("GITHUB_RUN_ID")
+    repo, server = os.environ.get("GITHUB_REPOSITORY"), os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    return {
+        "generated_at": now.isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "run_url": f"{server}/{repo}/actions/runs/{run_id}" if run_id and repo else None,
+        "clusters": nclusters,
+        "tabs": [{**{k: t.get(k) for k in SUMMARY_FIELDS}, "errors": len(t.get("errors") or []),
+                  "missing": len(t.get("missing") or [])} for t in tabs],
+    }
+
+
 def render_summary(tabs, nclusters):
     """Markdown status table: passing tabs first, then failing, then unknown; priority second."""
     rows = sorted(tabs, key=lambda t: (RESULT_ORDER.get(t["result"], 2), t["priority"], t["tab"]))
@@ -983,6 +1002,7 @@ def render_summary(tabs, nclusters):
     new = sum(1 for t in tabs if t["new"])
     skipped = sum(t["skipped"] or 0 for t in tabs)
     num = lambda v: "—" if v is None else str(v)
+    many = lambda v: v if isinstance(v, int) else len(v or [])  # lists here, counts in ci_summary.json
     out = [
         f"### SIG Windows CI: ✅ {count('passed')} passing, ❌ {count('failed')} failing"
         + (f", ⚪ {unknown} unknown" if unknown else "")
@@ -999,7 +1019,7 @@ def render_summary(tabs, nclusters):
         out.append(
             f"| {RESULT_ICON.get(t['result'], '⚪ unknown')} | {t['priority']} | {t['tab']} | {build} | "
             f"`{t['recent'] or ''}` | {num(t['passed'])} | {num(t['failed'])} | {num(t['total'])} | {outcome} | "
-            f"{len(t['errors'])} | {len(t['missing'])} |"
+            f"{many(t['errors'])} | {many(t['missing'])} |"
         )
     out += [
         "",
@@ -1121,6 +1141,8 @@ def main():
     (out_dir / "upstream_issues.json").write_text(json.dumps(upstream, indent=2))
 
     report = render_summary(manifest["tabs"], len(manifest["clusters"]))
+    (memory_dir / SUMMARY_FILE).write_text(
+        json.dumps(ci_summary(manifest["tabs"], len(manifest["clusters"])), indent=1) + "\n")
     print("\n".join(report))
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:

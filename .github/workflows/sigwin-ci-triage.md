@@ -25,6 +25,7 @@ tools:
   repo-memory:
     description: "Last triaged build per TestGrid tab"
     file-glob: ["*.json"]
+    max-patch-size: 65536  # ci_summary.json, the run's CI health table for the status issue, changes every run
 imports:
   - ../runbooks/sigwin-ci.md
 steps:
