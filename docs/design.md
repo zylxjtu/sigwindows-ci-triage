@@ -38,7 +38,7 @@ flowchart LR
 
 | Step | Runs | Output |
 |---|---|---|
-| 1. Collect | Daily at 15:07 UTC (7:07 AM PST, 8:07 AM PDT), before the agent | Evidence files for each tab whose latest finished build failed and is untriaged |
+| 1. Collect | Each triage run, dispatched by an external scheduler or by hand, before the agent | Evidence files for each tab whose latest finished build failed and is untriaged |
 | 2. Triage | Copilot agent in the gh-aw sandbox | One issue per new root cause, or a comment on an existing one, labeled `fix-candidate`, `infra-flake`, or `needs-human` |
 | 3. Fix | Copilot coding agent, assigned by the triage run for up to 5 high-confidence `fix-candidate` issues, or by the fix workflow when a human adds `ready-for-fix` | Draft PR in the fork of the owning repository, based on current upstream |
 | 4. Verify | `prow_verify.py` from a workflow in the fork, started just before Copilot is assigned, watching while Copilot or Prow works | Copilot code review before each Prow round (up to 3), one quiet upstream draft PR per fix, the matching Windows presubmits, and feedback to Copilot as agent tasks until they pass or 3 rounds are used |
@@ -49,7 +49,7 @@ flowchart LR
 | Component | File | Role |
 |---|---|---|
 | Collector | [`.github/scripts/collect_sigwin_failures.py`](../.github/scripts/collect_sigwin_failures.py) | Selects builds, extracts evidence, groups failures, matches issues, and proposes state |
-| Triage workflow | [`.github/workflows/sigwin-ci-triage.md`](../.github/workflows/sigwin-ci-triage.md) | Schedule, permissions, network allowlist, collector step, and agent prompt |
+| Triage workflow | [`.github/workflows/sigwin-ci-triage.md`](../.github/workflows/sigwin-ci-triage.md) | Trigger, permissions, network allowlist, collector step, and agent prompt |
 | Runbook | [`.github/runbooks/sigwin-ci.md`](../.github/runbooks/sigwin-ci.md) | Investigation procedure, data-source URLs, and common failure patterns. Loaded at run time. |
 | Priorities | [`.github/sigwin-priorities.json`](../.github/sigwin-priorities.json) | Priority-1 tabs |
 | Fork sync | [`.github/scripts/sync_fork_bases.py`](../.github/scripts/sync_fork_bases.py) | Fast-forwards `sigwin-ci-base` in each fork to upstream before fixes are assigned |
@@ -337,7 +337,7 @@ SQLite, runner adapters, a Podman sandbox, and a separate publisher. gh-aw cover
 
 | v1 component | gh-aw equivalent |
 |---|---|
-| Scheduling | Actions schedule |
+| Scheduling | `workflow_dispatch` from an external scheduler; Actions schedules started runs 10–15 hours late |
 | Engines | Copilot, Claude, Codex |
 | Sandbox | Firewall with domain allowlist, read-only agent job |
 | Publisher | Safe outputs |

@@ -6,6 +6,10 @@
       and the agent must read them and quote them with a permalink; otherwise the issue is `needs-human`.
 - [x] **Confirm the daily schedule fires.** It does, but late: the Dec 5 and Dec 6 runs started at 22:16 and 22:21
       UTC instead of 15:07. GitHub delays scheduled runs under load.
+- [x] **Drop the GitHub schedule.** After going live it started every run 10–15 hours late (Dec 8 04:17, Dec 9 01:17,
+      Dec 10 05:40 for a 15:07 schedule), so triage now runs only on `workflow_dispatch`.
+- [ ] **Set up the external trigger** that dispatches triage daily, with a fine-grained token limited to this
+      repository and "Actions: read and write". Until it exists, triage runs only when dispatched by hand.
 - [x] **Go live with triage** (Dec 7), after four staged previews. Deleted the memory branch and removed
       `staged: true`. The superseded verification draft kubernetes/kubernetes#144755 and fork PR #2 were closed.
 - [ ] **Review the first live issues, labels, and fixes**, including both proposed Windows-only skips (cache and

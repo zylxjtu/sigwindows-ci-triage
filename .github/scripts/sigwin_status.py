@@ -206,7 +206,7 @@ def render(data, now):
             result = CONCLUSIONS.get(r.get("conclusion"), "🔄") + " " + (r.get("conclusion") or r["status"])
             lines.append(f"| {label} | [{when(r['created_at'])}]({r['html_url']}) | {r['event']} | {result} |")
     lines.append("")
-    lines.append("The triage schedule is daily at 15:07 UTC, but GitHub often starts it hours late.")
+    lines.append("Triage has no GitHub schedule; an external scheduler or a person dispatches it.")
     if data["errors"]:
         lines += ["", "Couldn't read: " + "; ".join(data["errors"][:5])]
     body = "\n".join(lines)

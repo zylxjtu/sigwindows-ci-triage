@@ -22,7 +22,7 @@ remaining and planned work.
 
 | Step | Trigger | What happens |
 |---|---|---|
-| Triage ([`sigwin-ci-triage.md`](.github/workflows/sigwin-ci-triage.md)) | Daily at 15:07 UTC (7:07 AM PST, 8:07 AM PDT), or manual. GitHub often starts scheduled runs hours late. | A deterministic collector step gathers evidence for each tab whose latest finished build failed (see [Evidence collector](#evidence-collector)). Copilot starts from that evidence, digs deeper into Prow/GCS artifacts and Kubernetes source when needed, and opens one `sigwin-ci` issue per new root cause or comments on an existing one. It labels each issue `fix-candidate`, `infra-flake`, or `needs-human`. |
+| Triage ([`sigwin-ci-triage.md`](.github/workflows/sigwin-ci-triage.md)) | `workflow_dispatch` only, from an external scheduler or by hand. There is no GitHub schedule: it started runs 10–15 hours late. | A deterministic collector step gathers evidence for each tab whose latest finished build failed (see [Evidence collector](#evidence-collector)). Copilot starts from that evidence, digs deeper into Prow/GCS artifacts and Kubernetes source when needed, and opens one `sigwin-ci` issue per new root cause or comments on an existing one. It labels each issue `fix-candidate`, `infra-flake`, or `needs-human`. |
 | Automatic fix | Same triage run | For up to 5 high-confidence `fix-candidate` issues per run, assigns the Copilot coding agent, which opens a draft PR in the fork of the owning repository: `zylxjtu/kubernetes`, `windows-testing`, `test-infra`, or `cluster-api-provider-azure`. See [Automatic fixes](#automatic-fixes). |
 | Manual fix ([`sigwin-ci-fix.md`](.github/workflows/sigwin-ci-fix.md)) | You add `ready-for-fix` | For any other issue you want fixed, for example a reviewed `needs-human` issue or one you filed yourself: assigns the coding agent the same way. |
 | Upstream verification ([`prow_verify.py`](.github/scripts/prow_verify.py)) | Started by the triage or fix workflow just before it assigns Copilot, or manual; then keeps watching | For `zylxjtu/kubernetes` fixes: has Copilot code review check each new version, then runs the matching SIG Windows Prow presubmits through one quiet upstream draft PR. A round passes when the issue's failures are fixed and nothing new fails; remaining failures go back to Copilot, up to 3 rounds. See [Upstream verification](#upstream-verification). |
@@ -349,7 +349,7 @@ and logs what it would write. After `needs-human` or a closed draft, verificatio
 This follows a real failure. Steps 2 to 5 ran live on Dec 7 with hand-filed issue #2: Copilot's fork PR
 zylxjtu/kubernetes#2 and the upstream draft kubernetes/kubernetes#144755.
 
-1. **Triage files the issue.** The daily run finds that the latest `windows-unit-master` build failed 7 tests. The agent
+1. **Triage files the issue.** A triage run finds that the latest `windows-unit-master` build failed 7 tests. The agent
    reads the cited source and files `[sigwin-ci] Infeasible-resize metric test ignores Windows resize rejection
    (windows-unit-master)`. The issue has the TestGrid link, the Prow build, quoted source lines with permalinks, a
    proposed fix, and `Signatures: sigwin-sig:a3a1ddc44544`. Its label is `fix-candidate` (high confidence), and the
@@ -474,10 +474,16 @@ and verification can't run in the fork. The triage and fix workflows notice when
 (HTTP 422): they don't assign Copilot to that fork and say so on the issue, and the status issue lists the fork under
 *Needs you* until a run starts there again. After re-enabling, add `ready-for-fix` to the issues that waited.
 
-Triage, from this repository:
+Triage, from this repository. It has no GitHub schedule; an external scheduler, or you, dispatches it:
 
 ```bash
-gh aw run sigwin-ci-triage      # Run triage now
+gh workflow run sigwin-ci-triage.lock.yml -R zylxjtu/sigwindows-ci-triage   # Run triage now
+# The same over the REST API, for an external scheduler. A fine-grained token limited to this repository with
+# "Actions: read and write" is enough:
+#   curl -X POST -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+#     https://api.github.com/repos/zylxjtu/sigwindows-ci-triage/actions/workflows/sigwin-ci-triage.lock.yml/dispatches \
+#     -d '{"ref":"main"}'
+gh aw run sigwin-ci-triage      # Same, through gh-aw
 gh aw status                    # Workflow state
 gh aw logs sigwin-ci-triage     # Download recent run logs
 gh aw audit <run-id>            # Detailed report for one run
