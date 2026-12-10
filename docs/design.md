@@ -278,6 +278,32 @@ so the draft includes `/uncc` and nobody is pinged until the author removes it a
 
 ## Design decisions
 
+### Two pull requests per fix
+
+Each fix has a fork PR (PR 1), where Copilot works, and an upstream draft (PR 2), where Prow tests it. Each covers
+a limit of the other side, so one PR can't do both jobs.
+
+| | PR 1: fork | PR 2: upstream draft |
+|---|---|---|
+| Where | `zylxjtu/kubernetes`, `copilot/<fix>` → `sigwin-ci-base` | `kubernetes/kubernetes`, `zylxjtu:sigwin-verify/pr-N` → `master` |
+| Needed because | The coding agent works only in a repository where it's enabled and can push, and opens its PR there. Copilot code review, review comments, steering Copilot, and the verification status markers all hang off that PR. | Prow runs presubmits only on `kubernetes/kubernetes` PRs; the fork has no Windows CI. |
+| Content | Copilot's commits as it makes them: an "Initial plan" commit, AI-written messages, a `Co-authored-by: copilot-swe-agent[bot]` trailer, work-in-progress pushes | One squashed commit authored by the owner, with a message built from facts, updated only after a Copilot session ends and its code passes the file guard and code review |
+| Seen by | The owner only | Upstream, as a draft on hold that requests no reviewers |
+
+Why one PR doesn't work:
+
+- **Only PR 1:** no Prow, so no Windows verification.
+- **Copilot's PR targeting upstream directly:** not possible. The agent opens its PR inside the repository it works
+  in, a session without write access is read-only, and the owner can't push to `kubernetes/kubernetes`.
+- **An upstream PR opened from Copilot's branch** (`zylxjtu:copilot/<fix>` → `master`): GitHub allows it, but
+  - Copilot's commits break the Kubernetes AI guidance: an AI-written message and an AI co-author trailer;
+  - every Copilot push, including work in progress, reaches upstream, notifying SIG subscribers and redoing labels;
+  - the head can move during a 35-minute Prow run, so a result can belong to another commit;
+  - the file guard and code review would run after the code is already public.
+
+The fork PR costs nothing upstream. PR 2 is the PR the owner would open anyway, opened early as a draft so the
+Windows result arrives before anyone reviews it, and handed off by rewriting its commit message and marking it ready.
+
 ### Deterministic collector, agent for judgment
 
 The collector handles work that must give the same answer every run and work on known formats:

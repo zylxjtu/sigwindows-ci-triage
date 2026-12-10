@@ -90,6 +90,9 @@ flowchart LR
 
 PR 2 is the upstream PR you would open anyway, opened early as a draft so the Windows CI result arrives before you
 spend time on it. It uses its own branch so upstream sees one clean commit, updated only after Copilot has finished.
+Copilot can't open its PR upstream itself, and a single upstream PR from Copilot's branch would break the AI guidance
+and send every Copilot push upstream; see
+[Two pull requests per fix](docs/design.md#two-pull-requests-per-fix) for the reasoning.
 
 ## Evidence collector
 
