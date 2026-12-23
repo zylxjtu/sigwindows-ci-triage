@@ -5,12 +5,14 @@
   "capz-windows-1.35": "2132243625805877248",
   "capz-windows-1.37": "2131328587146465280",
   "capz-windows-containerd-master-serial-slow-hpa": "2133782652212219904",
+  "capz-windows-containerd-nightly-master": "2135094308187934720",
   "capz-windows-master": "2132429352900497408",
-  "capz-windows-master-2025": "2133912004732129280",
-  "capz-windows-master-2025-serial-slow": "2133606175466328064",
+  "capz-windows-master-2025": "2135342697295122432",
+  "capz-windows-master-2025-serial-slow": "2135055551896227840",
   "capz-windows-master-hyperv": "2133634927747403776",
-  "capz-windows-master-hyperv-serial-slow": "2134771174754750464",
+  "capz-windows-master-hyperv-serial-slow": "2135133568362352640",
   "capz-windows-master-serial-slow": "2134717068145070080",
   "ci-azuredisk-csi-driver-e2e-capz-windows": "2133281342371139584",
-  "windows-unit-master": "2134999937451036672"
+  "windows-e2e-node-master": "2135318537307164672",
+  "windows-unit-master": "2135363332922675200"
 }
